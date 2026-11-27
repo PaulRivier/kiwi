@@ -190,6 +190,10 @@ folder in *content* :
   versioning and backup](#content-versioning-and-backup)). With
   `read-only: yes`, or without a git repository at its top, Kiwi changes
   no file of the source: see [read-only sources](#read-only-sources).
+* **new-page-auto-location** : `yes` (default) or `no`. Where a new page
+  goes when its folder is not given (see [create pages in the
+  browser](#create-pages-in-the-browser)): with `yes`, in the folder of
+  the pages that look like it, else in `INBOX`; with `no`, in `INBOX`.
 
 All these settings are optional.
 
@@ -656,7 +660,7 @@ where it was dropped, or at the cursor. A file chosen with the button is
 inserted with its *Insert* button only.
 
 Kiwi writes each file sent next to the file of the page (at the top of
-the source for a new page, where the page will be), under its name with
+the source for a new page), under its name with
 a new uid (`schema.png` becoming `schema__K3M9QW2TZ1.png`, see [images
 and files](#images-and-files)), and commits it by *LOGIN via Kiwi*
 (`Add file SOURCE:UID NAME (kiwi NAME)`). It needs the right to edit the
@@ -690,11 +694,29 @@ context), else the list of the sources where they can create a page
 
 The form is the editor of the pages, with a header holding an empty
 title: a new page needs a title. Kiwi gives the page its uid, and names
-its file after its title, at the top of the source (" (2)" is added when
-the name is taken); the admins can give the path of the file in the source
-instead, without extension (its folders are made). As in the editor, the
-metadata that the user can not change are ignored, the message of the
-change is added to the commit, and a draft is kept in the browser.
+its file after its title (" (2)" is added when the name is taken). As in
+the editor, the metadata that the user can not change are ignored, the
+message of the change is added to the commit, and a draft is kept in the
+browser.
+
+Kiwi chooses the folder of the page (as for the pages created by the
+[API](doc/AGENTS.md)): the folder of the pages of the source that look
+like it, by the same similarity as the related pages (tags, keywords,
+custom fields with a `relating` weight). Each similar page votes for its
+folder and its parents; from the top of the source, the choice goes down
+into the sub-folder that holds more than half of the votes, while there
+is one. When the votes choose no folder, the page goes to `INBOX`, a
+folder at the top of the source: you file it later. The pages at the top
+of the source, in `INBOX` and archived do not vote, and a source where
+fewer than 20 pages vote gets no choice: `INBOX`. With
+`new-page-auto-location: no` in the section of the source, every new page
+goes to `INBOX`.
+
+The admins choose the file instead, below the content: its folder (the
+folders of the source as suggestions; empty: `INBOX`; its folders are
+made), with an *Auto* button that writes the folder that Kiwi would
+choose for the page as written, and its name, without extension (empty:
+after the title).
 
 ## Delete pages in the browser
 

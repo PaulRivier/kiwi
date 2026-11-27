@@ -10,6 +10,7 @@ module Kiwi.View
   , renderDoc
   , renderEditor
   , renderNewPage
+  , NewPlace (..)
   , VocabularyEntry (..)
   , renderNewPageSources
   , DeleteForm (..)
@@ -122,8 +123,8 @@ renderEditor p canDelete (meta, metaHash) (body, bodyHash) line =
 
 -- | Form of a new page in this source, with this header and an empty body
 -- (see 'renderEditor')
-renderNewPage :: T.Text -> T.Text -> [VocabularyEntry] -> ActM TL.Text
-renderNewPage source meta vocabulary = editorLayout (NewPage source) meta "" 1 vocabulary []
+renderNewPage :: T.Text -> Maybe NewPlace -> T.Text -> [VocabularyEntry] -> ActM TL.Text
+renderNewPage source place meta vocabulary = editorLayout (NewPage source place) meta "" 1 vocabulary []
 
 editorLayout :: EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
                 [(T.Text, FP.FilePath)] -> ActM TL.Text
@@ -132,10 +133,10 @@ editorLayout target meta body line vocabulary files = do
   let loc = ctxLocales vctx
       title = case target of
         EditPage p _ _ _ -> K.loc_Editing loc <> " : " <> K.pageTitle p
-        NewPage source -> K.loc_NewPageIn loc <> " " <> source
+        NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
   return $ renderText $
     layout vctx { ctxEditor = True } title NoActions Nothing $
-      editorView loc (ctxIsAdmin vctx) target meta body line vocabulary files
+      editorView loc target meta body line vocabulary files
 
 -- | The sources where the user can create a page, each one a link to the
 -- form of a new page there
@@ -531,19 +532,24 @@ pageView loc ctx findPage p canWrite doc backlinks related keywords = div_ [clas
 -- | What the editor writes: a page (with the hashes of its header and its
 -- body, and whether the user can delete it), or a new page of a source
 data EditTarget = EditPage K.Page T.Text T.Text Bool
-                | NewPage T.Text
+                | NewPage T.Text (Maybe NewPlace)  -- ^ the choice of its file, for an admin
+
+-- | The choice of the file of a new page, for an admin (see 'placeFields'):
+-- the folders of the source that hold pages (from its top, parents
+-- included), and whether kiwi chooses folders there (new-page-auto-location)
+data NewPlace = NewPlace { npFolders :: [T.Text], npAuto :: Bool }
 
 -- | The editor of a page, or the form of a new page (see 'renderEditor',
 -- 'renderNewPage'): a form with the header in a text area, and the body in
 -- another one, turned into a markdown editor by app.js, with the texts of
 -- its buttons and messages, the field of the message of the commit, and,
--- for a new page and an admin, the field of its path. The id and the hashes
--- are empty for a new page. The link to the deletion of the page needs the
--- admin right on it. Below the body, the frame of the files (see
+-- for a new page and an admin, the fields of its file (see 'placeFields').
+-- The id and the hashes are empty for a new page. The link to the deletion
+-- of the page needs the admin right on it. Below the body, the frame of the files (see
 -- 'editorFiles').
-editorView :: K.Locales -> Bool -> EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
+editorView :: K.Locales -> EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
               [(T.Text, FP.FilePath)] -> Html ()
-editorView loc admin target meta body line vocabulary files =
+editorView loc target meta body line vocabulary files =
   form_ ([ class_ formClass, method_ "post", action_ action
          , data_ "page-url" back, data_ "line" (T.pack $ show line)
          , data_ "error-session" (K.loc_ActionSession loc)
@@ -558,16 +564,13 @@ editorView loc admin target meta body line vocabulary files =
       EditPage p _ _ _ -> do
         span_ [class_ "editing"] $ toHtml (K.loc_Editing loc) <> " : "
         toHtml (K.pageTitle p)
-      NewPage _ -> do
+      NewPage _ _ -> do
         span_ [class_ "editing"] $ toHtml (K.loc_NewPageIn loc) <> " "
         toHtml source
     input_ [type_ "hidden", name_ "source", value_ source]
     input_ [type_ "hidden", name_ "id", value_ pId]
     input_ [type_ "hidden", name_ "meta-hash", value_ metaHash]
     input_ [type_ "hidden", name_ "body-hash", value_ bodyHash]
-    when (admin && isNew) $
-      input_ [ type_ "text", name_ "path", class_ "page-path", maxlength_ "500"
-             , placeholder_ (K.loc_PagePath loc), title_ (K.loc_PagePath loc) ]
     -- the browser drops a newline at the start of a textarea
     label_ [class_ "editor-label", for_ "editor-meta"] $ toHtml (K.loc_EditorMeta loc)
     textarea_ [ id_ "editor-meta", name_ "meta", class_ "editor-meta", spellcheck_ "false"
@@ -576,6 +579,9 @@ editorView loc admin target meta body line vocabulary files =
     label_ [class_ "editor-label", for_ "editor-body"] $ toHtml (K.loc_EditorBody loc)
     textarea_ [id_ "editor-body", name_ "body", class_ "editor-text", rows_ "30"] $ toHtml ("\n" <> body)
     editorFiles loc files
+    case target of
+      NewPage _ (Just place) -> placeFields loc place
+      _ -> mempty
     div_ [class_ "editor-actions"] $ do
       input_ [ type_ "text", name_ "message", class_ "commit-message", maxlength_ "2000"
              , placeholder_ (K.loc_CommitMessage loc), title_ (K.loc_CommitMessage loc) ]
@@ -588,8 +594,29 @@ editorView loc admin target meta body line vocabulary files =
   where
     (isNew, (source, pId), (metaHash, bodyHash), back, action) = case target of
       EditPage p mh bh _ -> (False, K.pageUID p, (mh, bh), Url.pageUrl p, "/save-page")
-      NewPage s -> (True, (s, ""), ("", ""), "/", "/create-page")
+      NewPage s _ -> (True, (s, ""), ("", ""), "/", "/create-page")
     formClass = if isNew then "page-editor new-page" else "page-editor"
+
+-- | The folder and the name of the file of a new page, for an admin (see
+-- 'NewPlace'), below its body: empty, INBOX and the title. The folders of
+-- the source are given to app.js (suggestions) in #page-folders; the Auto
+-- button (app.js, /suggest-path) fills the folder with the choice of kiwi.
+placeFields :: K.Locales -> NewPlace -> Html ()
+placeFields loc place =
+  fieldset_ [class_ "page-place"] $ do
+    legend_ $ toHtml (K.loc_PagePlace loc)
+    div_ [class_ "page-folder-line"] $ do
+      input_ [ type_ "text", name_ "folder", class_ "page-folder", maxlength_ "400"
+             , autocomplete_ "off", spellcheck_ "false"
+             , placeholder_ (K.loc_PageFolder loc), title_ (K.loc_PageFolder loc) ]
+      when (npAuto place) $
+        button_ [type_ "button", class_ "page-folder-auto", title_ (K.loc_PageFolderAutoTitle loc)] $
+          toHtml (K.loc_PageFolderAuto loc)
+    input_ [ type_ "text", name_ "name", class_ "page-name", maxlength_ "100"
+           , autocomplete_ "off"
+           , placeholder_ (K.loc_PageName loc), title_ (K.loc_PageName loc) ]
+    script_ [type_ "application/json", id_ "page-folders"] $
+      T.replace "<" "\\u003c" $ TL.toStrict $ TLE.decodeUtf8 $ A.encode (npFolders place)
 
 -- | The files of the editor (app.js shows the frame, which needs the markdown
 -- editor): those that the page links (uid, path in the source), each one with

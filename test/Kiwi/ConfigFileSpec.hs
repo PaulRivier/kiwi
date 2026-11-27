@@ -85,6 +85,13 @@ configSpec = do
     fmap (map (\sc -> (scSourceName sc, scReadOnly sc)) . Conf.sourcesConfig) c
       `shouldBe` Right [("a", True), ("b", False), ("c", False)]
 
+  it "reads new-page-auto-location in the source sections, yes by default" $ do
+    let c = Conf.parseConfig $ ini [] <> "[source a]\nnew-page-auto-location: no\n[source b]\naccess: family\n"
+    fmap (map (\sc -> (scSourceName sc, scAutoLocation sc)) . Conf.sourcesConfig) c
+      `shouldBe` Right [("a", False), ("b", True)]
+    failsWith "allowed values: yes, no" $ Conf.parseConfig $
+      ini [] <> "[source s]\nnew-page-auto-location: maybe\n"
+
   it "ignores git-commit, which is no longer read" $
     fmap Conf.port (Conf.parseConfig $ ini ["git-commit: no"]) `shouldBe` Right 3456
 

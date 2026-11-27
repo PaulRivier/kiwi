@@ -16,6 +16,7 @@ module Kiwi.Controller
   , serveNewPageSources
   , serveNewPage
   , serveCreatePage
+  , serveSuggestPath
   , serveDeletePage
   , serveDeleteRequest
   , serveNewFile
@@ -53,7 +54,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import           Data.IORef (readIORef)
 import           Data.Function (on)
-import           Data.List (groupBy, isPrefixOf, sort, sortOn)
+import           Data.List (find, groupBy, isPrefixOf, sort, sortOn)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import           Data.Ord (Down (..))
@@ -764,8 +765,9 @@ withCreatableSource source run = do
 -- | Runs the action with the folder (from the top of the source) where the
 -- files sent by the editor of this page go, the one of its file, when the
 -- user can edit it (see 'withEditablePage'); without page (the form of a
--- new page), the top of the source, where the page will be, when the user
--- can create a page there (see 'withCreatableSource')
+-- new page), the top of the source (the folder of the page is chosen when it
+-- is saved), when the user can create a page there (see
+-- 'withCreatableSource')
 withFileFolder :: T.Text -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> ActM ()
 withFileFolder source pageM run = case pageM of
   Just pId -> withEditablePage (source, pId) $ \p _ -> do
@@ -833,18 +835,27 @@ serveNewPageSources = do
 -- empty body
 serveNewPage :: T.Text -> ActM ()
 serveNewPage source = withCreatableSource source $ do
-  vocabulary <- metaVocabulary source =<< Auth.isAdmin
-  r <- V.renderNewPage source "title: " vocabulary
+  admin <- Auth.isAdmin
+  vocabulary <- metaVocabulary source admin
+  db <- getDB
+  cd <- asksK K.contentDir
+  let auto = maybe True K.scAutoLocation $ find ((== source) . K.scSourceName) (K.sourcesConfig db)
+      folders = sortOn textOrder $ map T.pack $ Write.sourceFolders cd db source
+      place = if admin then Just (V.NewPlace folders auto) else Nothing
+  r <- V.renderNewPage source place "title: " vocabulary
   setHeader "Cache-Control" "no-store"
   html r
 
 -- | Creates a page in this source from the header and the body sent by the
--- form of a new page (see 'Write.createPage'), at the path given, if any
--- (admins), with the message of the commit, if any. The header must have a
--- title. The answer is the URL of the new page; 400 when the text can not be
--- saved.
-serveCreatePage :: T.Text -> Maybe FP.FilePath -> Maybe T.Text -> T.Text -> T.Text -> ActM ()
-serveCreatePage source pathM messageM meta body =
+-- form of a new page (see 'Write.createPage'), with the message of the
+-- commit, if any: for an admin, in the folder given (INBOX when empty) and
+-- under the name given (the title when empty); for another account, in the
+-- folder that kiwi chooses (a folder or a name given is refused). The
+-- header must have a title. The answer is the URL of the new page; 400 when
+-- the text can not be saved.
+serveCreatePage :: T.Text -> Maybe FP.FilePath -> Maybe FP.FilePath -> Maybe T.Text -> T.Text -> T.Text
+                -> ActM ()
+serveCreatePage source folderM nameM messageM meta body =
   withCreatableSource source $ withEditRequest (meta <> body) $ do
   cmc <- K.customMetaConfig <$> getDB
   case Edit.metaText meta >>= \m -> (,) m <$> parseHeader cmc m of
@@ -857,10 +868,31 @@ serveCreatePage source pathM messageM meta body =
     Right (meta', _) -> do
       ss <- asksK id
       loginM <- asksK (K.login . K.requestState)
-      result <- liftIO $ Write.createPage ss loginM messageM source pathM (Edit.joinFile meta' body)
+      admin <- Auth.isAdmin
+      let placement = if admin || isJust folderM || isJust nameM
+                        then Write.AdminPlaced folderM nameM else Write.KiwiPlaced
+      result <- liftIO $ Write.createPage ss loginM messageM source placement (Edit.joinFile meta' body)
       case result of
         Right (uid, _) -> Scotty.text $ TL.fromStrict $ Url.pageUIDUrl uid
         Left f -> saveFailed f
+
+-- | The folder where kiwi would file a new page of this source, from the
+-- header and the body sent by its form (the Auto button of an admin, see
+-- 'Write.suggestFolder'); 400 with the reason when they are not a page
+serveSuggestPath :: T.Text -> T.Text -> T.Text -> ActM ()
+serveSuggestPath source meta body =
+  withCreatableSource source $ withEditRequest (meta <> body) $ do
+  admin <- Auth.isAdmin
+  if not admin then serveForbidden else do
+    ss <- asksK id
+    folderE <- case Edit.metaText meta of
+      Left e -> return (Left e)
+      Right meta' -> liftIO $ Write.suggestFolder ss source (Edit.joinFile meta' body)
+    case folderE of
+      Left e -> do
+        status Net.status400
+        Scotty.text $ TL.pack e
+      Right folder -> Scotty.text $ TL.pack folder
 
 -- | Preview of a body sent by the editor of a page, as the body of the page
 -- (its links in its source), or by the form of a new page of a source

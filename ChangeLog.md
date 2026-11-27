@@ -1,5 +1,23 @@
 # ChangeLog for Kiwi
 
+## Unreleased
+
+- **Kiwi chooses the folder of a new page**: a page created by the API
+  (and the MCP tool `create_page`) or by a non-admin in the browser goes
+  to the folder of the pages of its source that look like it (the
+  similarity of the related pages: tags, keywords, `relating` fields),
+  else to the folder `INBOX` at the top of the source. The pages at the
+  top of the source, in `INBOX` and archived do not vote, and no folder is
+  chosen in a source with fewer than 20 pages that vote. New key
+  `new-page-auto-location` of `[source NAME]` (`yes` by default; `no`:
+  `INBOX` always).
+- The `path` parameter of `POST /api/pages/SOURCE` (and of `create_page`)
+  is no longer read.
+- The form of a new page gives the admins, below the content, a folder
+  (with the folders of the source as suggestions, and an *Auto* button
+  that writes the folder that Kiwi would choose) and a name; an empty
+  folder is `INBOX`, an empty name the title. It replaces the path field.
+
 ## v0.4.7.0 - 2026-11-27
 
 - **Raw HTML is no longer rendered**: the HTML written in a page

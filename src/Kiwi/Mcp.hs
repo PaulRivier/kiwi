@@ -482,20 +482,19 @@ tools =
         header (meta: one line `key: value` by field, title required, summary, tags...)
         and its body in CommonMark. Kiwi gives it its uid (in the answer, as SOURCE/UID,
         with the hashes of its header and body). Search before creating: do not duplicate
-        an existing page. The file is named after the title; admins may give its path
-        (the folders: facets, show folder).
+        an existing page. Kiwi files the page in the folder of the similar pages:
+        reuse the existing tags.
       |]
       [ ("source", prop "string" "The source of the page.")
       , ("meta", prop "string" "The lines of the header: title, summary, tags...")
       , ("body", prop "string" "The body of the page, in CommonMark.")
-      , ("path", prop "string" "Path of the file from the top of the source, without extension (admins only).")
       , messageProp ]
       ["source", "meta", "body"]
       (\o -> do
           s <- maybe (Left "missing argument: source") Right (text o "source")
           m <- maybe (Left "missing argument: meta") Right (text o "meta")
           b <- maybe (Left "missing argument: body") Right (text o "body")
-          return $ ApiRequest "POST" ("/api/pages/" <> s) (optional o ["path", "message"])
+          return $ ApiRequest "POST" ("/api/pages/" <> s) (optional o ["message"])
                      [("Content-Type", "application/json")]
                      (TE.decodeUtf8 $ BL.toStrict $ A.encode $ A.object ["meta" .= m, "body" .= b]))
       asIs

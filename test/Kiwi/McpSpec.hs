@@ -145,9 +145,9 @@ mcpSpec = do
       `shouldBe` [("PUT", "/api/page-meta/s/p", [("If-Match", "\"def\"")], "title: T\n")]
     (_, creates) <- run "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\
                         \\"name\":\"create_page\",\"arguments\":{\"source\":\"s\",\"meta\":\"title: T\",\
-                        \\"body\":\"x\\n\",\"path\":\"a/b\"}}}"
+                        \\"body\":\"x\\n\"}}}"
     map (\r -> (apiMethod r, apiPath r, apiParams r, apiBody r)) creates
-      `shouldBe` [("POST", "/api/pages/s", [("path", "a/b")], "{\"body\":\"x\\n\",\"meta\":\"title: T\"}")]
+      `shouldBe` [("POST", "/api/pages/s", [], "{\"body\":\"x\\n\",\"meta\":\"title: T\"}")]
 
   -- POST /mcp, on a whole kiwi: the tools call its API in memory
   let pages = [ ("p.md", "title: Page\nuid: p\naccess: family:w\n\nHello world\n")

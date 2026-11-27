@@ -4,10 +4,11 @@ module Kiwi.RelatedSpec (relatedSpec) where
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
+import qualified System.FilePath as FP
 import           Test.Hspec
 
 import           Kiwi.PagesDB (setKeywords)
-import           Kiwi.Related (maxRelated, relatedPages)
+import           Kiwi.Related (chooseFolder, maxRelated, minVotingPages, newPageFolder, relatedPages)
 import           Kiwi.Types
 import qualified Utils.DocIndex.Restricted as RDI
 import           TestUtils (mkPage, mkPagesDBWith)
@@ -92,3 +93,36 @@ relatedSpec = do
       `shouldBe` ["5", "5", "4", "4", "3"]
     length (related [] M.empty p (far : near)) `shouldBe` min maxRelated 5
     related [] M.empty p [far] `shouldBe` []
+
+  it "chooses the deepest folder that holds more than half of the votes" $ do
+    chooseFolder [("cuisine/desserts", 0.9), ("cuisine/plats", 0.4), ("sport", 0.2)]
+      `shouldBe` Just "cuisine/desserts"
+    -- no sub-folder has more than half: its parent
+    chooseFolder [("cuisine/desserts", 0.5), ("cuisine/plats", 0.5)] `shouldBe` Just "cuisine"
+    -- the pages of the folder itself count for it
+    chooseFolder [("cuisine", 0.6), ("cuisine/plats", 0.5)] `shouldBe` Just "cuisine"
+    chooseFolder [("cuisine", 0.3), ("cuisine/plats", 0.5)] `shouldBe` Just "cuisine/plats"
+    -- no folder of the top has more than half
+    chooseFolder [("cuisine", 0.5), ("sport", 0.5)] `shouldBe` Nothing
+    -- too few votes
+    chooseFolder [("cuisine", 0.4)] `shouldBe` Nothing
+    chooseFolder [] `shouldBe` Nothing
+
+  it "files a new page with the pages that look like it, when enough pages vote" $ do
+    let inFolder d uid tags = (tagged uid tags []) { pageAbsoluteFSPath = d ++ "/" ++ T.unpack uid ++ ".md" }
+        voters n = [ inFolder "cuisine" (T.pack $ "c" ++ show i) ["cuisine"] | i <- [1 .. n] ]
+                   ++ [ inFolder "sport" (T.pack $ "s" ++ show i) ["sport"] | i <- [1 .. n] ]
+        -- the folder of a page, Nothing at the top
+        folderOf q = case FP.takeDirectory (pageAbsoluteFSPath q) of
+          "." -> Nothing
+          d -> Just d
+        new = (tagged "new" ["cuisine"] []) { pageRelatedNorm = 25 }
+        folder pages = newPageFolder [] (indexed [] M.empty pages) folderOf new
+        half = minVotingPages `div` 2
+    folder (voters half) `shouldBe` Just "cuisine"
+    -- fewer pages vote: no folder
+    folder (voters (half - 1) ++ [(tagged "top" ["cuisine"] []) { pageAbsoluteFSPath = "top.md" }])
+      `shouldBe` Nothing
+    -- no similar page
+    newPageFolder [] (indexed [] M.empty (voters half)) folderOf
+      ((tagged "new" ["jardin"] []) { pageRelatedNorm = 25 }) `shouldBe` Nothing

@@ -334,6 +334,9 @@ data SourceConfig =
                , scAccess :: Maybe Access  -- ^ default access of the pages
                , scLang :: Maybe LangSetting  -- ^ default lang of the pages
                , scReadOnly :: Bool  -- ^ read-only: kiwi writes no file there
+               -- | new-page-auto-location: kiwi chooses the folder of a new
+               -- page (see 'Kiwi.Write.kiwiFolder'), else INBOX
+               , scAutoLocation :: Bool
                }
 
 -- | Whether kiwi writes in a source (see 'Kiwi.PagesDB.updatePagesDB'): a
@@ -579,7 +582,11 @@ data Locales = Locales
   , loc_NewPage :: T.Text        -- ^ title of the button of the navigation bar
   , loc_NewPageIn :: T.Text      -- ^ before the source, in the form of a new page
   , loc_NewPageSource :: T.Text  -- ^ heading of the choice of the source
-  , loc_PagePath :: T.Text       -- ^ placeholder of the path of a new page (admins)
+  , loc_PagePlace :: T.Text      -- ^ legend of the folder and name of a new page (admins)
+  , loc_PageFolder :: T.Text     -- ^ placeholder of the folder of a new page
+  , loc_PageFolderAuto :: T.Text -- ^ button that fills the folder with the choice of kiwi
+  , loc_PageFolderAutoTitle :: T.Text  -- ^ its tooltip
+  , loc_PageName :: T.Text       -- ^ placeholder of the name of the file of a new page
   , loc_EditorMeta :: T.Text     -- ^ label of the header in the editor
   , loc_EditorBody :: T.Text     -- ^ label of the body in the editor
   -- | the files of the editor: title of the frame, button to send files,

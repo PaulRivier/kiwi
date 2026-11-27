@@ -108,11 +108,13 @@ sourceConfigParser source = do
   lang <- fieldMbOf "lang" U.parseLangSetting
   -- empty: the default
   readOnly <- fieldDefOf "read-only" (flagOr False "read-only") False
+  autoLocation <- fieldDefOf "new-page-auto-location" (flagOr True "new-page-auto-location") True
   return K.SourceConfig { K.scSourceName = source
                         -- without any group, the global default is used
                         , K.scAccess = if null access then Nothing else Just access
                         , K.scLang = lang
                         , K.scReadOnly = readOnly
+                        , K.scAutoLocation = autoLocation
                         }
 
 

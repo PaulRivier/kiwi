@@ -8,6 +8,7 @@ module Kiwi.Keywords
   ( updateKeywords
   , emptyKeywords
   , keywordsText
+  , newPageKeywords
   , pagesKeywords    -- exported for tests
   , bestTerms        -- exported for tests
   , maxKeywords      -- exported for tests
@@ -63,6 +64,13 @@ updateKeywords pages removed inserted kw
     newTables = [ (p, pageTerms p) | p <- inserted ]
     docs = M.filter (> 0) $ addDocs 1 (map snd newTables) $
              addDocs (-1) (map pageTerms removed) (kwDocs kw)
+
+-- | The keywords of a page that is not among the pages (a new page, before
+-- it is written), given their number, with the number of pages of each term
+-- of the last update: as if it were inserted, without changing them
+newPageKeywords :: Keywords -> Int -> Page -> [Keyword]
+newPageKeywords kw n p = keywordsOf (n + 1) (addDocs 1 [t] (kwDocs kw)) t
+  where t = pageTerms p
 
 -- | Every page computed (see 'updateKeywords')
 allKeywords :: [Page] -> (Keywords, M.Map PageUID [Keyword])

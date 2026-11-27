@@ -571,7 +571,8 @@ apiSpec = do
         , "edit 2: inserted lines 4-5 (after line 3 before)", "     3"
         , "edit 3: moved to lines 2-2 (3-3 before)", "     1\tHi", "     3" ]
 
-  it "creates a page with a new uid, named after its title" $ onWriteKiwi $ \cd tokenOf -> do
+  it "creates a page with a new uid, named after its title, in INBOX without similar pages" $
+   onWriteKiwi $ \cd tokenOf -> do
     -- the default access of the pages is public (read only): bob can not
     -- write a page of this access, the admin can
     let page meta b = "{\"meta\": \"" <> meta <> "\", \"body\": \"" <> b <> "\"}"
@@ -586,8 +587,8 @@ apiSpec = do
     first' <- send "POST" (tokenOf "ann") [] "/api/pages/s" (page "title: Burns\\nuid: mine\\n" "Cool it.\\n")
     liftIO $ status first' `shouldBe` 201
     second <- send "POST" (tokenOf "ann") [] "/api/pages/s" (page "title: Burns" "Again.\\n")
-    liftIO $ T.lines (body second) `shouldSatisfy` elem "path: Burns (2).md"
-    file <- fileOf cd "Burns.md"
+    liftIO $ T.lines (body second) `shouldSatisfy` elem "path: INBOX/Burns (2).md"
+    file <- fileOf cd "INBOX/Burns.md"
     liftIO $ case T.lines file of
       ["title: Burns", u, "", "Cool it."] -> do
         u `shouldSatisfy` T.isPrefixOf "uid: "
@@ -597,12 +598,13 @@ apiSpec = do
           [ "meta_hash: " <> Edit.textHash (fst $ Edit.splitFile file)
           , "body_hash: " <> Edit.textHash "Cool it.\n", "content_size: chars=9 lines=1" ]
       other -> expectationFailure $ show other
-    -- bob gets the page when it gives him the write right
+    -- bob gets the page when it gives him the write right; a path is not
+    -- read
     byBob <- send "POST" (tokenOf "ann") [] "/api/pages/s?path=notes/first"
                (page "title: Notes\\naccess: family:w" "N\\n")
-    liftIO $ T.lines (body byBob) `shouldSatisfy` elem "path: notes/first.md"
-    pathRefused <- send "POST" (tokenOf "bob") [] "/api/pages/s?path=x" (page "title: X" "X\\n")
-    liftIO $ status pathRefused `shouldBe` 403
+    liftIO $ status byBob `shouldBe` 201
+    notes <- liftIO $ D.doesFileExist (cd FP.</> "s" FP.</> "INBOX" FP.</> "Notes.md")
+    liftIO $ notes `shouldBe` True
 
   it "commits a page created or changed by the API, with the account as author" $ withGit $
     onWriteKiwi $ \cd tokenOf -> do

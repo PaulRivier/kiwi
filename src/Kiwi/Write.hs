@@ -9,6 +9,10 @@ module Kiwi.Write
   , freshPage
   , updatePage
   , createPage
+  , Placement (..)
+  , suggestFolder
+  , sourceFolders
+  , inboxFolder
   , creatableSources
   , canCreateIn
   , deletePage
@@ -33,8 +37,10 @@ import           Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
 import           Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Time as Time
 import qualified System.Directory as D
 import qualified System.FilePath as FP
 import qualified System.IO as IO
@@ -43,11 +49,13 @@ import qualified Kiwi.Auth as Auth
 import qualified Kiwi.Edit as Edit
 import qualified Kiwi.Files as Files
 import qualified Kiwi.Git as Git
+import qualified Kiwi.Keywords as Keywords
 import qualified Kiwi.Log as L
 import qualified Kiwi.PagesDB as DB
 import           Kiwi.Meta (clearMeta, sourceMeta, splitPage, uidFromBytes, writeHeader, writePage)
 import qualified Kiwi.MetaScript as MS
-import           Kiwi.Pandoc (checkPageText, loadPage)
+import           Kiwi.Pandoc (Loaded (..), checkPageText, pageFromText)
+import qualified Kiwi.Related as Related
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Utils as U
 import           Kiwi.Types
@@ -115,28 +123,92 @@ updatePage ss user messageM p change = withMVar (pagesDBLock ss) $ \_ -> runExce
     DB.reloadPages ss
   return (text, r)
 
+-- | The folder of the new pages that kiwi does not file elsewhere (see
+-- 'kiwiFolder'), at the top of each source; its pages do not vote
+inboxFolder :: FilePath
+inboxFolder = "INBOX"
+
+-- | Where a new page goes (see 'createPage')
+data Placement
+  -- | in the folder chosen by kiwi (see 'kiwiFolder'), named after its title
+  = KiwiPlaced
+  -- | in this folder (from the top of the source; Nothing: INBOX), under
+  -- this name (without extension; Nothing: after its title): the admins
+  -- only
+  | AdminPlaced (Maybe FilePath) (Maybe FilePath)
+  deriving (Eq, Show)
+
+-- | The folder (from the top of the source) where kiwi files a new page of a
+-- source: the folder chosen by the pages of the source that look like it
+-- (see 'Related.newPageFolder'), every page of the source, whatever the
+-- account, but those at the top of the source, in INBOX or archived, which
+-- do not vote; else INBOX, and INBOX always with new-page-auto-location: no
+-- in the section of the source. The page is not in the index: its keywords
+-- are computed with the numbers of the last load.
+kiwiFolder :: FilePath -> PagesDB -> T.Text -> Page -> FilePath
+kiwiFolder contentDir' db source p
+  | not auto = inboxFolder
+  | otherwise = fromMaybe inboxFolder $ Related.newPageFolder cmc idx folderOf p'
+  where
+    cmc = customMetaConfig db
+    auto = maybe True scAutoLocation $ L.find ((== source) . scSourceName) (sourcesConfig db)
+    idx = RDI.narrow (pagesIndex db) (U.qOnly FieldSource source)
+    top = contentDir' FP.</> T.unpack source
+    keywords = Keywords.newPageKeywords (dbKeywordsState db) (RDI.cardinal $ pagesIndex db) p
+    p' = Related.withKeywords cmc (RDI.docFieldKeys idx) keywords p
+    folderOf q =
+      case FP.splitDirectories (FP.takeDirectory (FP.makeRelative top (pageAbsoluteFSPath q))) of
+        d : _ | d `elem` [".", inboxFolder] || pageArchive q -> Nothing
+        segs -> Just (FP.joinPath segs)
+
+-- | The folders of a source that hold pages (every page, whatever the
+-- account), from its top, their parents included, the top left out
+sourceFolders :: FilePath -> PagesDB -> T.Text -> [FilePath]
+sourceFolders contentDir' db source = S.toList $ S.fromList
+  [ FP.joinPath (take n segs)
+  | p <- RDI.documentsList (RDI.narrow (pagesIndex db) (U.qOnly FieldSource source))
+  , let segs = FP.splitDirectories $ FP.takeDirectory $ FP.makeRelative top (pageAbsoluteFSPath p)
+  , segs /= ["."], n <- [1 .. length segs] ]
+  where top = contentDir' FP.</> T.unpack source
+
+-- | The page of the text of a new page of a source (header and content),
+-- over the defaults of the config and of the source, before it is written
+newPage :: ServerState -> PagesDB -> T.Text -> T.Text -> IO (Either String Page)
+newPage ss db source text = do
+  now <- Time.getCurrentTime
+  let scM = L.find ((== source) . scSourceName) (sourcesConfig db)
+      path = contentDir ss FP.</> T.unpack source FP.</> "new page.md"
+  return $ loadedPage <$> pageFromText path now text source (defaultMeta db) (customMetaConfig db) scM
+
+-- | The folder (from the top of the source) where kiwi would file a new
+-- page of a source, from its text (header and content, see 'kiwiFolder');
+-- Left when the text is not a page
+suggestFolder :: ServerState -> T.Text -> T.Text -> IO (Either String FilePath)
+suggestFolder ss source text = do
+  db <- readIORef (pagesDB ss)
+  fmap (kiwiFolder (contentDir ss) db source) <$> newPage ss db source text
+
 -- | Creates a page in a source (its folder must exist) for a user, from its
 -- text as written by an editor (header and content; the keys that the user
 -- can not set are ignored, see 'Edit.protectedKeys'): Kiwi gives it a new
--- uid, and writes it at the given path (from the top of the source, without
--- extension, see 'Edit.validPagePath'; its folders are made), or else in a
--- file named after its title (see 'Edit.titleFileName') at the top of the
--- source. When the name is taken, " (2)", " (3)"... is added to it. The user
+-- uid, and writes it where the placement says (see 'Placement'; the path
+-- from the top of the source must be valid, see 'Edit.validPagePath'; its
+-- folders are made). When the name is taken, " (2)", " (3)"... is added to
+-- it. The user
 -- must have the write right on the page, by its access (the one of the
 -- source, or of the header for an admin), and kiwi must write in the source
 -- (see 'SourceMode'). The page is committed (a failure is only logged) and
 -- the pages are reloaded, under the lock of the reloads. The message, if
 -- any, is added to the one of the commit. The result is the uid of the page
 -- and the path of its file, from the top of the source.
-createPage :: ServerState -> Maybe Login -> Maybe T.Text -> T.Text -> Maybe FilePath -> T.Text ->
+createPage :: ServerState -> Maybe Login -> Maybe T.Text -> T.Text -> Placement -> T.Text ->
               IO (Either Edit.SaveFailure (PageUID, FilePath))
-createPage ss loginM messageM source pathM sent = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
+createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
   db <- liftIO $ readIORef (pagesDB ss)
   let cmc = customMetaConfig db
       top = contentDir ss FP.</> T.unpack source
       admin = maybe False (elem "admin" . loginGroups) loginM
       user = maybe "" loginUser loginM
-      scM = L.find ((== source) . scSourceName) (sourcesConfig db)
   exists <- liftIO $ D.doesDirectoryExist top
   unless exists $ throwError $ Edit.SaveInvalid $ "no source " ++ T.unpack source
   writableSource db source
@@ -146,19 +218,21 @@ createPage ss loginM messageM source pathM sent = withMVar (pagesDBLock ss) $ \_
       header = (clearMeta (Edit.protectedKeys level) sentHeader) { metaUid = Just uid }
       text = writePage cmc header content
       title = fromMaybe "" (metaTitle header)
-  base <- case pathM of
-    Just p | not admin -> throwError $ Edit.SaveForbidden
-               "only the admins choose the path of a new page"
-           | not (Edit.validPagePath p) -> throwError $ Edit.SaveInvalid $ "invalid path " ++ p
-           | otherwise -> return (top FP.</> p)
-    Nothing -> return (top FP.</> Edit.titleFileName title)
-  path <- liftIO $ freePath base
-  p <- liftEither $ first Edit.SaveInvalid $
-         loadPage path text source (sourceMeta scM (defaultMeta db)) cmc
-  unless (maybe False (>= AccessWrite) $ Auth.accessLevel loginM $
-            fromMaybe [] $ metaAccess $ pandocMeta p) $
+  p <- ExceptT $ first Edit.SaveInvalid <$> newPage ss db source text
+  unless (maybe False (>= AccessWrite) $ Auth.accessLevel loginM $ pageAccess p) $
     throwError $ Edit.SaveForbidden $ "the account can not write a page of this access in "
                                       ++ T.unpack source
+  rel <- case placement of
+    KiwiPlaced -> return (kiwiFolder (contentDir ss) db source p FP.</> Edit.titleFileName title)
+    AdminPlaced folderM nameM
+      | not admin -> throwError $ Edit.SaveForbidden
+                       "only the admins choose the folder of a new page"
+      | otherwise -> do
+          let rel = fromMaybe inboxFolder folderM FP.</> maybe (Edit.titleFileName title) withoutExt nameM
+          unless (Edit.validPagePath rel && maybe True (notElem '/') nameM) $
+            throwError $ Edit.SaveInvalid $ "invalid path " ++ rel
+          return rel
+  path <- liftIO $ freePath (top FP.</> rel)
   withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $ do
     D.createDirectoryIfMissing True (FP.takeDirectory path)
     Edit.writeNewPageFile path text
@@ -168,6 +242,8 @@ createPage ss loginM messageM source pathM sent = withMVar (pagesDBLock ss) $ \_
     DB.reloadPages ss
   return ((source, uid), FP.makeRelative top path)
   where
+    -- a name given with the extension of a page
+    withoutExt n = if FP.takeExtension n `elem` [".md", ".markdown"] then FP.dropExtension n else n
     newUid db = do
       u <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
       if isJust (RDI.findDoc (pagesIndex db) (source, u)) then newUid db else return u

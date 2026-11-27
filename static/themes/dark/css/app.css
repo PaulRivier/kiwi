@@ -1331,10 +1331,44 @@ form.page-editor .editor-files-help {
 }
 
 /* the path of a new page (admins), above its text */
-form.page-editor input.page-path {
+/* the file of a new page (admins), below the body and its files: the
+   folder with its Auto button on a line (its suggestions below them), then
+   the name */
+form.page-editor fieldset.page-place {
+  margin: 4px 0 24px 0;
+  padding: 4px 12px 8px;
+  border: 1px solid rgba(var(--kiwi-text), 0.2);
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+form.page-editor .page-place legend {
+  padding: 0 4px;
+  color: rgba(var(--kiwi-text), 0.6);
+}
+
+form.page-editor .page-folder-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+form.page-editor input.page-folder {
+  flex: 1;
+  min-width: 0;
+}
+
+form.page-editor .page-folder-line .meta-suggestions {
+  order: 1;
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
+form.page-editor input.page-name {
   box-sizing: border-box;
   width: 100%;
-  margin-bottom: 12px;
 }
 
 /* the message of the commit takes the room left by the buttons */

@@ -263,7 +263,7 @@ pagesDBSpec = do
       git (cd FP.</> "conf") ["init", "-q"]
       -- a repository above a source does not count
       git cd ["init", "-q"]
-      let conf = SourceConfig "conf" Nothing Nothing True
+      let conf = SourceConfig "conf" Nothing Nothing True True
       (db, msgs) <- reloadDB cd (DB.emptyPagesDB defMeta [] [conf])
       dbSources db `shouldBe` M.fromList [ ("conf", ReadOnly), ("nogit", ReadOnly)
                                          , ("s", WriteAllowed) ]

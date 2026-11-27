@@ -125,8 +125,9 @@ committed in the git repository of the source (author `LOGIN via Kiwi`;
 * `POST /api/pages/SOURCE` : creates a page from a JSON body `{"meta":
   "title: …\ntags: …", "body": "…"}`. Kiwi gives it a uid (and answers
   with the hashes of its header and body, and its size), and names its
-  file after its title (` (2)` is added when the name is taken); the
-  admins can give its path (`path=folder/name`, without extension). The
+  file after its title (` (2)` is added when the name is taken), in the
+  folder of the pages that look like it, else in `INBOX` (see [create
+  pages in the browser](../README.md#create-pages-in-the-browser)). The
   account must have the write right on the new page, by the access of the
   source (an admin can set it in the header).
 * `POST /api/metadata` : changes the headers of many pages with a

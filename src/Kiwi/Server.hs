@@ -180,10 +180,17 @@ kiwiRoute ss api = do
     source <- formParam "source"
     meta <- textParam "meta"
     content <- textParam "body"
-    -- an empty path: the name of the file comes from the title
-    pathM <- fmap T.unpack . mfilter (not . T.null . T.strip) <$> formParamMaybe "path"
+    -- the folder and the name of an admin; empty: INBOX and the title
+    folderM <- pathPart (T.dropAround (== '/')) "folder"
+    nameM <- pathPart id "name"
     message <- formParamMaybe "message"
-    serveCreatePage source pathM message meta content
+    serveCreatePage source folderM nameM message meta content
+  -- the folder that kiwi would choose for a new page (Auto button of an admin)
+  post "/suggest-path" $ withLogin $ do
+    source <- formParam "source"
+    meta <- textParam "meta"
+    content <- textParam "body"
+    serveSuggestPath source meta content
   get  "/login" $ withLogin serveLogin
   post "/login" $ logUserIn
   post "/logout" $ logUserOut
@@ -215,6 +222,9 @@ kiwiRoute ss api = do
     pageQuery = mfilter (not . T.null) <$> queryParamMaybe "page"
     -- browsers send the text of a textarea with CRLF line endings
     textParam name = T.replace "\r\n" "\n" <$> formParam name
+    -- a part of the path of a new page, cleaned, Nothing when empty
+    pathPart clean name =
+      fmap T.unpack . mfilter (not . T.null) . fmap (clean . T.strip) <$> formParamMaybe name
 
 
 -- | The routes of the API (see "Kiwi.Api")

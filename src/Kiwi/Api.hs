@@ -667,8 +667,8 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
     cut t = if T.length t > 80 then T.take 79 t <> "…" else t
 
 -- | POST /api/pages/SOURCE: creates a page from a JSON body {"meta": "the
--- lines of its header", "body": "its body"}, with a new uid, at "path"
--- (admins only, see 'Write.createPage') or in a file named after its title.
+-- lines of its header", "body": "its body"}, with a new uid, in a file named
+-- after its title, in the folder that kiwi chooses (see 'Write.createPage').
 -- 201 with the uid of the page and the hashes of its header and body.
 apiCreatePage :: T.Text -> ActM ()
 apiCreatePage source = do
@@ -681,13 +681,12 @@ apiCreatePage source = do
       | otherwise -> case Edit.metaText (T.replace "\r\n" "\n" meta) of
           Left e -> failWith Net.status400 (T.pack e)
           Right meta' -> do
-            pathM <- queryParamMaybe "path"
             messageM <- queryParamMaybe "message"
             ss <- asksK id
             loginM <- asksK (K.login . K.requestState)
             admin <- Auth.isAdmin
             let body' = T.replace "\r\n" "\n" body
-            r <- Scotty.liftIO $ Write.createPage ss loginM messageM source (T.unpack <$> pathM)
+            r <- Scotty.liftIO $ Write.createPage ss loginM messageM source Write.KiwiPlaced
                                    (Edit.joinFile meta' body')
             case r of
               Left f -> writeFailed f

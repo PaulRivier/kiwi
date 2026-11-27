@@ -411,7 +411,7 @@ editSpec = do
     liftIO $ status form `shouldBe` 200
     liftIO $ body form `shouldSatisfy` T.isInfixOf "action=\"/create-page\""
     liftIO $ body form `shouldSatisfy` T.isInfixOf "\ntitle: </textarea>"
-    liftIO $ body form `shouldSatisfy` (not . T.isInfixOf "name=\"path\"")
+    liftIO $ body form `shouldSatisfy` (not . T.isInfixOf "name=\"folder\"")
     unknown <- get "/new/none"
     liftIO $ status unknown `shouldBe` 404
     sources <- get "/new"
@@ -421,15 +421,18 @@ editSpec = do
     liftIO $ page `shouldSatisfy` T.isInfixOf "href=\"/new/s\" class=\"icon new-page\""
     _ <- login "ann"
     adminForm <- get "/new/s"
-    liftIO $ body adminForm `shouldSatisfy` T.isInfixOf "name=\"path\""
+    liftIO $ body adminForm `shouldSatisfy` T.isInfixOf "name=\"folder\""
+    liftIO $ body adminForm `shouldSatisfy` T.isInfixOf "class=\"page-folder-auto\""
+    liftIO $ body adminForm `shouldSatisfy` T.isInfixOf "id=\"page-folders\">[]</script>"
 
   it "creates a page named after its title, and reloads the pages" $ onNewKiwi $ \cd -> do
     _ <- login "bob"
-    created <- create (pageFields "title: Hello world\n\nBody" ++ [("path", "")])
+    -- no similar page: INBOX
+    created <- create (pageFields "title: Hello world\n\nBody")
     liftIO $ status created `shouldBe` 200
     let url = body created
     liftIO $ url `shouldSatisfy` T.isPrefixOf "/page/s/"
-    content <- liftIO $ BS.readFile $ pagePath cd "Hello world.md"
+    content <- liftIO $ BS.readFile $ pagePath cd ("INBOX" FP.</> "Hello world.md")
     liftIO $ content `shouldBe` TE.encodeUtf8 ("title: Hello world\nuid: " <> uidOf url <> "\n\nBody\n")
     page <- get (TE.encodeUtf8 url)
     liftIO $ status page `shouldBe` 200
@@ -439,17 +442,28 @@ editSpec = do
     liftIO $ status untitled `shouldBe` 400
     blank <- create (pageFields "title:  \n\nBody")
     liftIO $ status blank `shouldBe` 400
-    -- only the admins choose the path
-    withPath <- create (pageFields "title: T\n\nBody" ++ [("path", "sub/t")])
-    liftIO $ status withPath `shouldBe` 403
+    -- only the admins choose the folder and the name
+    withFolder <- create (pageFields "title: T\n\nBody" ++ [("folder", "sub")])
+    liftIO $ status withFolder `shouldBe` 403
+    withName <- create (pageFields "title: T\n\nBody" ++ [("folder", ""), ("name", "t")])
+    liftIO $ status withName `shouldBe` 403
     _ <- login "joe"
     reader <- create (pageFields "title: T\n\nBody")
     liftIO $ status reader `shouldBe` 403
     _ <- login "ann"
-    admin <- create (pageFields "title: T\n\nBody" ++ [("path", "sub/t")])
+    admin <- create (pageFields "title: T\n\nBody" ++ [("folder", " /sub/deep/ "), ("name", "t.md")])
     liftIO $ status admin `shouldBe` 200
-    adminContent <- liftIO $ BS.readFile $ pagePath cd ("sub" FP.</> "t.md")
+    adminContent <- liftIO $ BS.readFile $ pagePath cd ("sub" FP.</> "deep" FP.</> "t.md")
     liftIO $ adminContent `shouldBe` TE.encodeUtf8 ("title: T\nuid: " <> uidOf (body admin) <> "\n\nBody\n")
+    -- empty: INBOX and the title
+    inbox <- create (pageFields "title: T\n\nBody" ++ [("folder", ""), ("name", "")])
+    liftIO $ status inbox `shouldBe` 200
+    inboxFile <- liftIO $ D.doesFileExist $ pagePath cd ("INBOX" FP.</> "T.md")
+    liftIO $ inboxFile `shouldBe` True
+    invalid <- create (pageFields "title: T\n\nBody" ++ [("folder", "a/../b")])
+    liftIO $ status invalid `shouldBe` 400
+    slash <- create (pageFields "title: T\n\nBody" ++ [("name", "a/b")])
+    liftIO $ status slash `shouldBe` 400
 
   it "refuses the creation requests from other sites" $ onNewKiwi $ \_ -> do
     _ <- login "bob"
@@ -742,3 +756,53 @@ editSpec = do
     refused <- sendFile [] ("/delete-file/s/" <> TE.encodeUtf8 (sentUid linked) <> "?page=p") ""
     liftIO $ status refused `shouldBe` 409
     filesIn cd "." >>= liftIO . (`shouldBe` ["sub", "y__" ++ T.unpack (sentUid linked) ++ ".txt"])
+
+  -- the folder of a new page: the vote of the similar pages of the source,
+  -- but those at its top, in INBOX and archived
+  let filedPages =
+        [ (d FP.</> (n ++ ".md"), "title: " ++ n ++ "\nuid: " ++ n ++ "\ntags: " ++ t ++ extra ++ "\n\nTexte\n")
+        | (d, t, extra, prefix, count) <-
+            [ ("cuisine/desserts", "cuisine > desserts", "", "d", 8 :: Int)
+            , ("cuisine/plats", "cuisine > plats", "", "p", 4)
+            , ("sport", "sport", "", "s", 10)
+            , (".", "cuisine > plats", "", "t", 30)
+            , ("INBOX", "cuisine > plats", "", "i", 30)
+            , ("vieux", "cuisine > plats", "\narchive: yes", "a", 30) ]
+        , i <- [1 .. count], let n = prefix ++ show i ]
+      onFiledKiwi lines' test = withKiwiConfig (["[source s]", "access: family:w, public"] ++ lines')
+                                  [("ann", "secret", ["admin"]), ("bob", "secret", ["family"])]
+                                  filedPages $ \cd _ app -> WT.runSession (test cd) app
+      suggest meta = post "/suggest-path" [("source", "s"), ("meta", meta), ("body", "x")]
+
+  it "files a new page in the folder of the similar pages" $ onFiledKiwi [] $ \cd -> do
+    _ <- login "bob"
+    created <- create (pageFields "title: Tarte\ntags: cuisine > desserts\n\nUne tarte")
+    liftIO $ status created `shouldBe` 200
+    tarte <- liftIO $ D.doesFileExist $ pagePath cd ("cuisine" FP.</> "desserts" FP.</> "Tarte.md")
+    liftIO $ tarte `shouldBe` True
+    -- the folder that kiwi would choose: the admins only
+    refused <- suggest "title: Match\ntags: sport"
+    liftIO $ status refused `shouldBe` 403
+    _ <- login "ann"
+    match <- suggest "title: Match\ntags: sport"
+    liftIO $ (status match, body match) `shouldBe` (200, "sport")
+    nothing <- suggest "title: Rien"
+    liftIO $ body nothing `shouldBe` "INBOX"
+    invalid <- suggest "title: X\n\nzone: x"
+    liftIO $ status invalid `shouldBe` 400
+    form <- body <$> get "/new/s"
+    liftIO $ form `shouldSatisfy` T.isInfixOf "\"cuisine\",\"cuisine/desserts\",\"cuisine/plats\""
+    liftIO $ form `shouldSatisfy` T.isInfixOf "class=\"page-folder-auto\""
+
+  it "files every new page in INBOX with new-page-auto-location: no" $
+   onFiledKiwi ["new-page-auto-location: no"] $ \cd -> do
+    _ <- login "bob"
+    created <- create (pageFields "title: Tarte\ntags: cuisine > desserts\n\nUne tarte")
+    liftIO $ status created `shouldBe` 200
+    tarte <- liftIO $ D.doesFileExist $ pagePath cd ("INBOX" FP.</> "Tarte.md")
+    liftIO $ tarte `shouldBe` True
+    _ <- login "ann"
+    form <- body <$> get "/new/s"
+    liftIO $ form `shouldSatisfy` (not . T.isInfixOf "page-folder-auto")
+    auto <- suggest "title: Tarte\ntags: cuisine > desserts"
+    liftIO $ body auto `shouldBe` "INBOX"

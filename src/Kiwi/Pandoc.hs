@@ -11,6 +11,7 @@ module Kiwi.Pandoc
   , linksInContext
   , checkPageText
   , Loaded (..)
+  , pageFromText
   , loadPage         -- exported for tests
   ) where
 
@@ -29,6 +30,7 @@ import           Data.Typeable (Typeable)
 import           Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Time as Time
 
 import qualified System.Directory as D
 import qualified System.FilePath as FP
@@ -348,13 +350,20 @@ loadPageIO fullPath source md cmc scM = do
     Left (e :: IOException) -> Left $ "unable to read file : " ++ ioeGetErrorString e
     Right (bytes, mt) -> case TE.decodeUtf8' bytes of
      Left e -> Left $ "not a valid UTF-8 file : " ++ show e
-     Right c -> case (loadPage fullPath c source (sourceMeta scM md) cmc) of
+     Right c -> case pageFromText fullPath mt c source md cmc scM of
       Left e -> Left $ "unable to load the page : " ++ e
-      -- the page, the plain text of its content and the issues of its
-      -- header are evaluated here, so that the document can be freed. The
-      -- texts kept from the document must not be slices of its texts (see
-      -- 'docHeadings'); those of the header are slices of the text of the
-      -- file, which 'pageBody' keeps anyway
+      Right l -> Right l
+
+-- | The page of a text (header and content) at this path of a source, with
+-- this modification time, over the defaults of the config and of the
+-- source (see 'loadPage'), as 'loadPageIO' reads it; the page of a new page
+-- before it is written too (see 'Kiwi.Write.createPage'). Evaluated to its
+-- result (Left or Right), the page and the issues of its header are
+-- evaluated.
+pageFromText :: FP.FilePath -> Time.UTCTime -> T.Text -> T.Text -> MetaData -> [CustomMetaConfig] ->
+                Maybe SourceConfig -> Either String Loaded
+pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (sourceMeta scM md) cmc of
+      Left e -> Left e
       Right p -> let meta = pandocMeta p
                      header = pandocHeader p
                      pId = fromMaybe "" $ metaUid header

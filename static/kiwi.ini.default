@@ -77,6 +77,10 @@ lang: english
 #   repository at its top, kiwi changes no file of the source: no edition,
 #   creation or deletion of pages, and the pages without a valid uid in
 #   their header (and the files without a uid in their name) are left out.
+# new-page-auto-location: yes (default) | no. With yes, a new page created
+#   by the API or by a non-admin goes to the folder of the pages that look
+#   like it, else to INBOX (a folder at the top of the source); with no, to
+#   INBOX always.
 
 # [source dad-botanic]
 # access: family
