@@ -700,23 +700,56 @@ message of the change is added to the commit, and a draft is kept in the
 browser.
 
 Kiwi chooses the folder of the page (as for the pages created by the
-[API](doc/AGENTS.md)): the folder of the pages of the source that look
-like it, by the same similarity as the related pages (tags, keywords,
-custom fields with a `relating` weight). Each similar page votes for its
-folder and its parents; from the top of the source, the choice goes down
-into the sub-folder that holds more than half of the votes, while there
-is one. When the votes choose no folder, the page goes to `INBOX`, a
-folder at the top of the source: you file it later. The pages at the top
-of the source, in `INBOX` and archived do not vote, and a source where
-fewer than 20 pages vote gets no choice: `INBOX`. With
-`new-page-auto-location: no` in the section of the source, every new page
-goes to `INBOX`.
+[API](doc/AGENTS.md)), as described below. When it chooses none, the
+page goes to `INBOX`, a folder at the top of the source: you file it
+later. With `new-page-auto-location: no` in the section of the source,
+every new page goes to `INBOX`.
 
 The admins choose the file instead, below the content: its folder (the
-folders of the source as suggestions; empty: `INBOX`; its folders are
-made), with an *Auto* button that writes the folder that Kiwi would
-choose for the page as written, and its name, without extension (empty:
-after the title).
+folders of the source as suggestions; empty: `INBOX`; `/`: the top of the
+source; its folders are made), with an *Auto* button that writes the
+folder that Kiwi would choose for the page as written, and its name,
+without extension (empty: after the title).
+
+The files sent from the form go to the top of the source, as the folder of
+the page is only known when it is saved; then those that the new page
+links, and that no other page links, follow the page into its folder, in
+the commit of the creation (a file sent but not linked stays at the top:
+`/doctor` lists it for the admins).
+
+### How Kiwi chooses the folder of a new page
+
+The pages of the source that look like the new one vote. Their
+similarity is the one of the related pages shown below each page, from 0
+(nothing in common) to 1, by their common tags (weight 5, the parent tags
+included), keywords (weight 3), and custom fields with a `relating`
+weight. Write the tags of the page before you save it: they weigh the
+most.
+
+- Only the pages filed by someone vote: not those at the top of the
+  source, nor those of `INBOX`, nor the archived ones. Every page of the
+  source counts, whatever the account that creates the page.
+- A page votes when its similarity is at least **0.2** (as for the related
+  pages), with its similarity, for its folder and each parent of it.
+- From the top of the source, the choice goes down into the sub-folder
+  that holds **more than half** of the votes of the folder where it is,
+  while there is one. It stops in the deepest folder that the majority
+  of the similar pages share.
+- No folder is chosen (`INBOX`) when the sum of the votes is lower than
+  **0.5** (one page very close, or a few pages rather close: one page
+  barely similar is not enough), when no folder of the top holds more
+  than half of the votes, or when the source has fewer than **20** pages
+  that vote (too few pages filed to learn from).
+
+For instance, the pages similar to a new page with the tag `cuisine >
+desserts` are three pages of `cuisine/desserts` (0.9, 0.8 and 0.7), one of
+`cuisine/plats` (0.4) and one of `sport` (0.2): `cuisine` holds 2.8 of the
+3.0 votes, `cuisine/desserts` 2.4 of these 2.8, so the page goes to
+`cuisine/desserts`. With two similar pages in `cuisine/desserts` and two
+as close in `cuisine/plats`, it goes to `cuisine`.
+
+These four values are constants of Kiwi (`Kiwi.Related`), not settings:
+tell us how they work on your wiki.
 
 ## Delete pages in the browser
 

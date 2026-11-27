@@ -806,3 +806,38 @@ editSpec = do
     liftIO $ form `shouldSatisfy` (not . T.isInfixOf "page-folder-auto")
     auto <- suggest "title: Tarte\ntags: cuisine > desserts"
     liftIO $ body auto `shouldBe` "INBOX"
+
+  it "moves the files of the form of a new page into its folder, when it links them" $
+   onFiledKiwi [] $ \cd -> do
+    _ <- login "bob"
+    linked <- sendFile [] "/new-file/s?name=photo.png" "PNG"
+    unlinked <- sendFile [] "/new-file/s?name=autre.png" "PNG"
+    let photo = "photo__" ++ T.unpack (sentUid linked) ++ ".png"
+    created <- create (pageFields $ "title: Tarte\ntags: cuisine > desserts\n\nUne tarte\n\n![photo](file:"
+                                     <> sentUid linked <> ")")
+    liftIO $ status created `shouldBe` 200
+    filesIn cd ("cuisine" FP.</> "desserts") >>= liftIO . (`shouldBe` [photo])
+    filesIn cd "." >>= liftIO . (`shouldSatisfy` elem ("autre__" ++ T.unpack (sentUid unlinked) ++ ".png"))
+    filesIn cd "." >>= liftIO . (`shouldSatisfy` notElem photo)
+    served <- get (TE.encodeUtf8 $ "/file/s/" <> sentUid linked)
+    liftIO $ status served `shouldBe` 200
+    -- one commit: the page, the file gone from the top, the file in the folder
+    changed <- liftIO $ gitOut (repoOf cd) ["show", "--name-status", "--no-renames", "--format=", "HEAD"]
+    liftIO $ L.sort (lines changed) `shouldBe`
+      L.sort [ "A\tcuisine/desserts/Tarte.md", "A\tcuisine/desserts/" ++ photo, "D\t" ++ photo ]
+
+  it "creates the page of an admin at the top of the source with the folder /" $
+   onFiledKiwi [] $ \cd -> do
+    _ <- login "ann"
+    sent <- sendFile [] "/new-file/s?name=plan.pdf" "PDF"
+    top <- create (pageFields ("title: Haut\n\n[plan](file:" <> sentUid sent <> ")") ++ [("folder", " / ")])
+    liftIO $ status top `shouldBe` 200
+    atTop <- liftIO $ D.doesFileExist $ pagePath cd "Haut.md"
+    liftIO $ atTop `shouldBe` True
+    -- its files stay there
+    filesIn cd "." >>= liftIO . (`shouldSatisfy` elem ("plan__" ++ T.unpack (sentUid sent) ++ ".pdf"))
+    -- "//" too; a folder of slashes alone is the top
+    slashes <- create (pageFields "title: Haut\n\nTexte" ++ [("folder", "//")])
+    liftIO $ status slashes `shouldBe` 200
+    second <- liftIO $ D.doesFileExist $ pagePath cd "Haut (2).md"
+    liftIO $ second `shouldBe` True

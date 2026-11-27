@@ -16,7 +16,11 @@
 - The form of a new page gives the admins, below the content, a folder
   (with the folders of the source as suggestions, and an *Auto* button
   that writes the folder that Kiwi would choose) and a name; an empty
-  folder is `INBOX`, an empty name the title. It replaces the path field.
+  folder is `INBOX`, `/` the top of the source, an empty name the title.
+  It replaces the path field.
+- The files sent from the form of a new page that the page links (and no
+  other page) follow it into its folder when it is created.
+- The README explains how Kiwi chooses the folder, and its four values.
 
 ## v0.4.7.0 - 2026-11-27
 

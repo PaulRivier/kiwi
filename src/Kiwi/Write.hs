@@ -132,9 +132,9 @@ inboxFolder = "INBOX"
 data Placement
   -- | in the folder chosen by kiwi (see 'kiwiFolder'), named after its title
   = KiwiPlaced
-  -- | in this folder (from the top of the source; Nothing: INBOX), under
-  -- this name (without extension; Nothing: after its title): the admins
-  -- only
+  -- | in this folder (from the top of the source, "" for the top; Nothing:
+  -- INBOX), under this name (without extension; Nothing: after its title):
+  -- the admins only
   | AdminPlaced (Maybe FilePath) (Maybe FilePath)
   deriving (Eq, Show)
 
@@ -194,7 +194,9 @@ suggestFolder ss source text = do
 -- uid, and writes it where the placement says (see 'Placement'; the path
 -- from the top of the source must be valid, see 'Edit.validPagePath'; its
 -- folders are made). When the name is taken, " (2)", " (3)"... is added to
--- it. The user
+-- it. The files that the page links, at the top of the source, that no other
+-- page links (sent by the form of a new page) follow it into its folder, in
+-- the same commit. The user
 -- must have the write right on the page, by its access (the one of the
 -- source, or of the header for an admin), and kiwi must write in the source
 -- (see 'SourceMode'). The page is committed (a failure is only logged) and
@@ -206,7 +208,6 @@ createPage :: ServerState -> Maybe Login -> Maybe T.Text -> T.Text -> Placement 
 createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
   db <- liftIO $ readIORef (pagesDB ss)
   let cmc = customMetaConfig db
-      top = contentDir ss FP.</> T.unpack source
       admin = maybe False (elem "admin" . loginGroups) loginM
       user = maybe "" loginUser loginM
   exists <- liftIO $ D.doesDirectoryExist top
@@ -228,7 +229,10 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
       | not admin -> throwError $ Edit.SaveForbidden
                        "only the admins choose the folder of a new page"
       | otherwise -> do
-          let rel = fromMaybe inboxFolder folderM FP.</> maybe (Edit.titleFileName title) withoutExt nameM
+          let name = maybe (Edit.titleFileName title) withoutExt nameM
+              rel = case fromMaybe inboxFolder folderM of
+                "" -> name
+                folder -> folder FP.</> name
           unless (Edit.validPagePath rel && maybe True (notElem '/') nameM) $
             throwError $ Edit.SaveInvalid $ "invalid path " ++ rel
           return rel
@@ -238,10 +242,32 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
     Edit.writeNewPageFile path text
   liftIO $ do
     logger ss L.Info $ T.pack $ concat [ "page created by ", T.unpack user, ": ", path ]
-    commitPaths ss source (user <> " via Kiwi") (pageMessage ss "Create " (source, uid) messageM) [path]
+    moved <- followingFiles db (FP.takeDirectory $ FP.makeRelative top path) p
+    commitPaths ss source (user <> " via Kiwi") (pageMessage ss "Create " (source, uid) messageM)
+      (path : concat [ [top FP.</> old, top FP.</> new] | (old, new) <- moved ])
     DB.reloadPages ss
   return ((source, uid), FP.makeRelative top path)
   where
+    top = contentDir ss FP.</> T.unpack source
+    -- the files that follow a new page into its folder (from the top of the
+    -- source): those that it links, at the top of the source, that no other
+    -- page links (the files sent by the form of a new page), under the same
+    -- name, when it is free; their former and new paths
+    followingFiles db dir p
+      | dir == "." = return []
+      | otherwise = fmap concat $ forM files $ \(u, old) -> do
+          let new = dir FP.</> FP.takeFileName old
+          taken <- D.doesPathExist (top FP.</> new)
+          if taken then return [] else do
+            r <- try $ D.renameFile (top FP.</> old) (top FP.</> new)
+            case r of
+              Left e -> [] <$ logger ss L.Warn (T.pack $ concat
+                          [ "file ", T.unpack source, ":", T.unpack u, " not moved: ", show (e :: IOException) ])
+              Right () -> return [(old, new)]
+      where files = [ (u, old) | u <- U.nodup (pageFiles p)
+                               , Just old <- [M.lookup (source, u) (sourceFiles db)]
+                               , FP.takeDirectory old == "."
+                               , null $ RDI.query (pagesIndex db) (U.qOnly FieldFile (source, u)) ]
     -- a name given with the extension of a page
     withoutExt n = if FP.takeExtension n `elem` [".md", ".markdown"] then FP.dropExtension n else n
     newUid db = do

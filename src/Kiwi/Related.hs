@@ -93,15 +93,27 @@ similarPages config idx p =
       [ (u, w * w) | ((f, k), w) <- pageFeatures config (RDI.docFieldKeys idx) p
                    , u <- S.toList (RDI.lookupIndex idx f k), u /= pageUID p ]
 
+-- The folder of a new page: four values, constants to adjust with use (they
+-- are documented in the README, "Create pages in the browser"); the
+-- similarity of a page that votes is at least 'minSimilarity', as for the
+-- related pages.
+
 -- | No folder is chosen for a new page when its source has fewer pages that
--- vote (see 'newPageFolder')
+-- vote (see 'newPageFolder'): too few pages filed by someone to learn from
 minVotingPages :: Int
 minVotingPages = 20
 
 -- | No folder is chosen for a new page when the sum of the similarities of
--- the pages that vote for it is lower (see 'chooseFolder')
+-- the pages that vote for it is lower (see 'chooseFolder'): one page very
+-- close, or a few pages rather close; one page barely similar is not enough
 minFolderMass :: Double
 minFolderMass = 0.5
+
+-- | The choice goes down into a sub-folder when it holds more than this part
+-- of the votes of its parent (see 'chooseFolder'): a majority, so that one
+-- sub-folder at most can get it
+folderMajority :: Double
+folderMajority = 0.5
 
 -- | The folder of a new page (from the top of its source), chosen by the
 -- pages of its source that look like it (see 'similarPages' and
@@ -119,8 +131,8 @@ newPageFolder config idx folderOf p
 -- | The folder chosen by votes: the folder of each page that votes (from the
 -- top of the source, not the top itself) with its similarity. Each vote
 -- counts for its folder and its parents; from the top, the choice goes down
--- into the sub-folder that holds more than half of the votes of the folder,
--- while there is one. Nothing when the sum of the votes is lower than
+-- into the sub-folder that holds more than 'folderMajority' (half) of the
+-- votes of the folder, while there is one. Nothing when the sum of the votes is lower than
 -- 'minFolderMass', or when no sub-folder of the top holds more than half of
 -- them.
 chooseFolder :: [(FP.FilePath, Double)] -> Maybe FP.FilePath
@@ -133,6 +145,6 @@ chooseFolder votes
     down vs =
       let mass = sum (map snd vs)
           children = M.fromListWith (+) [ (seg, s) | (seg : _, s) <- vs ]
-      in case [ c | (c, m) <- M.toList children, m > mass / 2 ] of
+      in case [ c | (c, m) <- M.toList children, m > folderMajority * mass ] of
            c : _ -> c : down [ (rest, s) | (c' : rest, s) <- vs, c' == c ]
            []    -> []
