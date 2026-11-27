@@ -765,15 +765,15 @@ withCreatableSource source run = do
 -- | Runs the action with the folder (from the top of the source) where the
 -- files sent by the editor of this page go, the one of its file, when the
 -- user can edit it (see 'withEditablePage'); without page (the form of a
--- new page), the top of the source (the folder of the page is chosen when it
--- is saved), when the user can create a page there (see
--- 'withCreatableSource')
+-- new page), INBOX (the folder of the page is chosen when it is saved, and
+-- the files that it links follow it, see 'Write.createPage'), when the user
+-- can create a page there (see 'withCreatableSource')
 withFileFolder :: T.Text -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> ActM ()
 withFileFolder source pageM run = case pageM of
   Just pId -> withEditablePage (source, pId) $ \p _ -> do
     cd <- asksK K.contentDir
     run $ FP.takeDirectory $ FP.makeRelative (cd FP.</> T.unpack source) (K.pageAbsoluteFSPath p)
-  Nothing -> withCreatableSource source $ run "."
+  Nothing -> withCreatableSource source $ run Write.inboxFolder
 
 -- | Adds a file sent by the editor of a page (its uid; none for a new page)
 -- to the folder of the page (see 'withFileFolder', 'Write.addFile'), under
@@ -796,7 +796,10 @@ serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withE
       if maybe False (> maxSize) declared then tooLarge else do
         next <- Scotty.bodyReader
         cd <- asksK K.contentDir
-        tmpM <- liftIO $ Write.receiveFile (cd FP.</> T.unpack source FP.</> dir) maxSize next
+        let folder = cd FP.</> T.unpack source FP.</> dir
+        -- INBOX may not exist yet
+        liftIO $ D.createDirectoryIfMissing True folder
+        tmpM <- liftIO $ Write.receiveFile folder maxSize next
         case tmpM of
           Nothing -> tooLarge
           Just tmp -> do

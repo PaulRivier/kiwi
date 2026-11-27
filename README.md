@@ -659,8 +659,8 @@ files…* button sends files from your computer; a file dropped or pasted
 where it was dropped, or at the cursor. A file chosen with the button is
 inserted with its *Insert* button only.
 
-Kiwi writes each file sent next to the file of the page (at the top of
-the source for a new page), under its name with
+Kiwi writes each file sent next to the file of the page (in `INBOX` for
+a new page, see below), under its name with
 a new uid (`schema.png` becoming `schema__K3M9QW2TZ1.png`, see [images
 and files](#images-and-files)), and commits it by *LOGIN via Kiwi*
 (`Add file SOURCE:UID NAME (kiwi NAME)`). It needs the right to edit the
@@ -711,11 +711,12 @@ source; its folders are made), with an *Auto* button that writes the
 folder that Kiwi would choose for the page as written, and its name,
 without extension (empty: after the title).
 
-The files sent from the form go to the top of the source, as the folder of
-the page is only known when it is saved; then those that the new page
-links, and that no other page links, follow the page into its folder, in
-the commit of the creation (a file sent but not linked stays at the top:
-`/doctor` lists it for the admins).
+The files sent from the form go to `INBOX`, as the folder of the page is
+only known when it is saved; then those that the new page links, and that
+no other page links, follow the page wherever it goes (a folder, the top
+of the source, or `INBOX`, where they stay), in the commit of the
+creation. A file sent but not linked stays in `INBOX`: `/doctor` lists it
+for the admins.
 
 ### How Kiwi chooses the folder of a new page
 

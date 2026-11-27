@@ -194,9 +194,9 @@ suggestFolder ss source text = do
 -- uid, and writes it where the placement says (see 'Placement'; the path
 -- from the top of the source must be valid, see 'Edit.validPagePath'; its
 -- folders are made). When the name is taken, " (2)", " (3)"... is added to
--- it. The files that the page links, at the top of the source, that no other
--- page links (sent by the form of a new page) follow it into its folder, in
--- the same commit. The user
+-- it. The files that the page links, in INBOX (not its sub-folders), that no
+-- other page links (sent by the form of a new page) follow it into its
+-- folder, in the same commit. The user
 -- must have the write right on the page, by its access (the one of the
 -- source, or of the header for an admin), and kiwi must write in the source
 -- (see 'SourceMode'). The page is committed (a failure is only logged) and
@@ -250,13 +250,13 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
   where
     top = contentDir ss FP.</> T.unpack source
     -- the files that follow a new page into its folder (from the top of the
-    -- source): those that it links, at the top of the source, that no other
+    -- source, "." for the top): those that it links, in INBOX, that no other
     -- page links (the files sent by the form of a new page), under the same
     -- name, when it is free; their former and new paths
     followingFiles db dir p
-      | dir == "." = return []
+      | dir == inboxFolder = return []
       | otherwise = fmap concat $ forM files $ \(u, old) -> do
-          let new = dir FP.</> FP.takeFileName old
+          let new = FP.normalise $ dir FP.</> FP.takeFileName old
           taken <- D.doesPathExist (top FP.</> new)
           if taken then return [] else do
             r <- try $ D.renameFile (top FP.</> old) (top FP.</> new)
@@ -266,7 +266,7 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
               Right () -> return [(old, new)]
       where files = [ (u, old) | u <- U.nodup (pageFiles p)
                                , Just old <- [M.lookup (source, u) (sourceFiles db)]
-                               , FP.takeDirectory old == "."
+                               , FP.takeDirectory old == inboxFolder
                                , null $ RDI.query (pagesIndex db) (U.qOnly FieldFile (source, u)) ]
     -- a name given with the extension of a page
     withoutExt n = if FP.takeExtension n `elem` [".md", ".markdown"] then FP.dropExtension n else n

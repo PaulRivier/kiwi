@@ -18,8 +18,9 @@
   that writes the folder that Kiwi would choose) and a name; an empty
   folder is `INBOX`, `/` the top of the source, an empty name the title.
   It replaces the path field.
-- The files sent from the form of a new page that the page links (and no
-  other page) follow it into its folder when it is created.
+- The files sent from the form of a new page go to `INBOX` (no longer to
+  the top of the source); those that the page links (and no other page)
+  follow it into its folder when it is created.
 - The README explains how Kiwi chooses the folder, and its four values.
 
 ## v0.4.7.0 - 2026-11-27

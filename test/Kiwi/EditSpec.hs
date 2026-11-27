@@ -682,7 +682,7 @@ editSpec = do
       filesIn cd "sub" >>= liftIO . (`shouldBe` ["notes__" ++ T.unpack (sentUid notes) ++ ".txt"])
       liftIO $ length <$> filesIn cd "." `shouldReturn` 3  -- the two images, sub
 
-  it "adds the files of the form of a new page to the top of the source" $
+  it "adds the files of the form of a new page to INBOX" $
     onFiles [] $ \cd -> do
       _ <- login "bob"
       refused <- sendFile [] "/new-file/s?name=a.pdf" "PDF"
@@ -690,7 +690,8 @@ editSpec = do
       _ <- login "ann"
       sent <- sendFile [] "/new-file/s?page=&name=a.pdf" "PDF"
       liftIO $ status sent `shouldBe` 200
-      filesIn cd "." >>= liftIO . (`shouldBe` ["a__" ++ T.unpack (sentUid sent) ++ ".pdf", "sub"])
+      filesIn cd "." >>= liftIO . (`shouldBe` ["INBOX", "sub"])
+      filesIn cd "INBOX" >>= liftIO . (`shouldBe` ["a__" ++ T.unpack (sentUid sent) ++ ".pdf"])
 
   it "refuses the files without the right, a page name, too large, from other sites" $
     onFiles ["max-upload-size: 1"] $ \cd -> do
@@ -807,7 +808,7 @@ editSpec = do
     auto <- suggest "title: Tarte\ntags: cuisine > desserts"
     liftIO $ body auto `shouldBe` "INBOX"
 
-  it "moves the files of the form of a new page into its folder, when it links them" $
+  it "moves the files of the form of a new page from INBOX into its folder, when it links them" $
    onFiledKiwi [] $ \cd -> do
     _ <- login "bob"
     linked <- sendFile [] "/new-file/s?name=photo.png" "PNG"
@@ -817,14 +818,19 @@ editSpec = do
                                      <> sentUid linked <> ")")
     liftIO $ status created `shouldBe` 200
     filesIn cd ("cuisine" FP.</> "desserts") >>= liftIO . (`shouldBe` [photo])
-    filesIn cd "." >>= liftIO . (`shouldSatisfy` elem ("autre__" ++ T.unpack (sentUid unlinked) ++ ".png"))
-    filesIn cd "." >>= liftIO . (`shouldSatisfy` notElem photo)
+    filesIn cd "INBOX" >>= liftIO . (`shouldBe` ["autre__" ++ T.unpack (sentUid unlinked) ++ ".png"])
     served <- get (TE.encodeUtf8 $ "/file/s/" <> sentUid linked)
     liftIO $ status served `shouldBe` 200
     -- one commit: the page, the file gone from the top, the file in the folder
     changed <- liftIO $ gitOut (repoOf cd) ["show", "--name-status", "--no-renames", "--format=", "HEAD"]
     liftIO $ L.sort (lines changed) `shouldBe`
-      L.sort [ "A\tcuisine/desserts/Tarte.md", "A\tcuisine/desserts/" ++ photo, "D\t" ++ photo ]
+      L.sort [ "A\tcuisine/desserts/Tarte.md", "A\tcuisine/desserts/" ++ photo, "D\tINBOX/" ++ photo ]
+    -- a page that goes to INBOX: its files stay there
+    note <- sendFile [] "/new-file/s?name=note.txt" "N"
+    inbox <- create (pageFields $ "title: Rien\n\n[note](file:" <> sentUid note <> ")")
+    liftIO $ status inbox `shouldBe` 200
+    filesIn cd "INBOX" >>= liftIO . (`shouldBe` L.sort [ "autre__" ++ T.unpack (sentUid unlinked) ++ ".png"
+                                                       , "note__" ++ T.unpack (sentUid note) ++ ".txt" ])
 
   it "creates the page of an admin at the top of the source with the folder /" $
    onFiledKiwi [] $ \cd -> do
@@ -834,8 +840,9 @@ editSpec = do
     liftIO $ status top `shouldBe` 200
     atTop <- liftIO $ D.doesFileExist $ pagePath cd "Haut.md"
     liftIO $ atTop `shouldBe` True
-    -- its files stay there
+    -- its files follow it
     filesIn cd "." >>= liftIO . (`shouldSatisfy` elem ("plan__" ++ T.unpack (sentUid sent) ++ ".pdf"))
+    filesIn cd "INBOX" >>= liftIO . (`shouldSatisfy` (not . any ("plan__" `L.isPrefixOf`)))
     -- "//" too; a folder of slashes alone is the top
     slashes <- create (pageFields "title: Haut\n\nTexte" ++ [("folder", "//")])
     liftIO $ status slashes `shouldBe` 200
