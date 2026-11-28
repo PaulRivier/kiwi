@@ -5,6 +5,7 @@
 module Kiwi.Request
   ( -- * Login and context
     withLogin
+  , asLogin
   , withContext
   , ifAdmin
   , withAccount
@@ -91,9 +92,12 @@ logMsg level msg = do
 withLogin :: ActM a -> ActM a
 withLogin run = do
   login' <- Auth.requestLogin
-  local (setLogin login') run
-  where
-    setLogin l ss = ss { K.requestState = (K.requestState ss) { K.login = l } }
+  asLogin login' run
+
+-- | Runs the action with this login (an API token, see 'withLogin' for the
+-- session cookie)
+asLogin :: Maybe K.Login -> ActM a -> ActM a
+asLogin l = local (\ss -> ss { K.requestState = (K.requestState ss) { K.login = l } })
 
 -- | Set the navigation context from the parameters of the URL (see
 -- 'Url.contextParams'), so that each browser tab keeps its own. Unknown sources

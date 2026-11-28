@@ -23,7 +23,6 @@ import           Control.Applicative ((<|>))
 import           Control.Exception (IOException, try)
 import           Control.Monad (unless)
 import           Control.Monad.IO.Class (liftIO)
-import           Control.Monad.Reader (local)
 import           Data.IORef (readIORef)
 import           Data.Containers.ListUtils (nubOrd)
 import           Data.List (sortOn)
@@ -60,7 +59,7 @@ import qualified Kiwi.Log as L
 import qualified Kiwi.Mcp as Mcp
 import qualified Kiwi.MetaScript as MS
 import           Kiwi.Order (keyOrder, segOrder, textOrder)
-import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, getDBs, getRestrictedDB,
+import           Kiwi.Request (answer, asLogin, failWith, failureAnswer, findFreshPage, getDBs, getRestrictedDB,
                                relatedOf, sameOrigin, withAccount, withContext, withLogin)
 import           Kiwi.Pandoc (pageDoc)
 import           Kiwi.Search (queryLang, searchLang)
@@ -98,11 +97,10 @@ withToken run = do
           logger' <- asksK K.logger
           liftIO $ logger' L.Warn "API request refused: unknown or revoked token"
           unauthorized "unknown or revoked API token"
-        Just l -> local (\ss -> ss { K.requestState = (K.requestState ss) { K.login = Just l } }) $
-                    withContext $ do
-                      -- the answers depend on the pages, which change
-                      setHeader "Cache-Control" "no-store"
-                      run
+        Just l -> asLogin (Just l) $ withContext $ do
+          -- the answers depend on the pages, which change
+          setHeader "Cache-Control" "no-store"
+          run
   where
     unauthorized msg = do
       status Net.status401
