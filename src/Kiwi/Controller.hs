@@ -151,9 +151,10 @@ serveDoctor = do
                                 | pg <- RDI.documentsList $ K.pagesIndex full, f <- K.pageFiles pg ]
         in M.toList $ U.groupMap
              [ (s, (p, u)) | ((s, u), p) <- M.toList $ K.sourceFiles full, writable s, S.notMember (s, u) linked ]
-  r <- V.renderDoctor (if admin then sortOn (textOrder . fst) errors else [])
-                      (sortOn (textOrder . fst) bySource)
-                      (sortOn (textOrder . fst) [ (s, sort ps) | (s, ps) <- unlinked ])
+  r <- V.renderDoctor V.Doctor
+         { V.drErrors = if admin then sortOn (textOrder . fst) errors else []
+         , V.drBroken = sortOn (textOrder . fst) bySource
+         , V.drUnlinked = sortOn (textOrder . fst) [ (s, sort ps) | (s, ps) <- unlinked ] }
   htmlETag db r
 
 
@@ -230,7 +231,7 @@ metadataPage db = do
                                      map K.cmcName $ K.customMetaConfig db)
       section s =
         let sub = RDI.narrow idx (U.qOnly K.FieldSource s)
-        in (s, [ (f, fieldLink s f, description f, map (fmap $ entry s sub f) $ keysForest f keys)
+        in (s, [ V.MetaFieldView f (fieldLink s f) (description f) (map (fmap $ entry s sub f) $ keysForest f keys)
                | f <- fields, let keys = RDI.getFieldKeys sub f, not (null keys) ])
       -- a custom field: the pages of the source having it
       fieldLink s f@(K.FieldCustom _) =
@@ -245,7 +246,7 @@ metadataPage db = do
         , V.metaCopy  = keyText f k
         , V.metaLink  = Browse.browseUrl ctx $ Browse.addToReq (Browse.sourcesReq $ S.singleton s) (f, k)
         , V.metaCount = S.size $ RDI.lookupIndex sub f k }
-  V.renderMetadata admin (map section sources)
+  V.renderMetadata (map section sources)
   where
     -- a sub-tag shows its last segment, below its parent
     segmentLabel K.FieldTag (K.KeyText t) = case reverse (Tags.tagToSegments t) of
@@ -432,8 +433,10 @@ serveSearch query
       in case pages of
            -- un seul résultat, on y va
            [(p, _)] -> redirect $ TL.fromStrict $ Url.inContext ctx $ Url.pageUrl p
-           _        -> do r <- V.renderSearchResults lang query
-                                 [ (p, excerpt ts p) | (p, ts) <- pages ] more
+           _        -> do r <- V.renderSearchResults V.SearchResults
+                                   { V.srLang = lang, V.srQuery = query
+                                   , V.srPages = [ (p, excerpt ts p) | (p, ts) <- pages ]
+                                   , V.srMore = more }
                           htmlETag db r
 
 
@@ -455,7 +458,7 @@ serveUidSearch query uid = do
                   DI.And [U.qOnly K.FieldFile (s, uid), Auth.readableAnyArchiveQuery loginM] ]
       linking = sortOn (textOrder . K.pageTitle) $ RDI.query (K.pagesIndex db) $
                   DI.Or [ U.qOnly f (s, uid) | s <- sources, f <- [K.FieldLink, K.FieldFile] ]
-  r <- V.renderUidSearch query uid pages files linking
+  r <- V.renderUidSearch $ V.UidSearch query uid pages files linking
   htmlETag db r
 
 
@@ -519,8 +522,12 @@ serveEditor uid lineM = withEditablePage uid $ \p level -> do
           files = sortOn (textOrder . T.pack . servedName . FP.takeFileName . snd)
                     [ (u, path) | u <- U.nubSort (K.pageFiles p)
                                 , Just path <- [M.lookup (source, u) (K.sourceFiles db)] ]
-      r <- V.renderEditor p (level >= K.AccessAdmin) (meta, Edit.textHash rawHeader)
-                          (body, Edit.textHash body) (fromMaybe 1 lineM) vocabulary files
+      r <- V.renderEditor V.Editor
+             { V.edTarget = V.EditPage V.EditedPage
+                 { V.epPage = p, V.epMetaHash = Edit.textHash rawHeader
+                 , V.epBodyHash = Edit.textHash body, V.epCanDelete = level >= K.AccessAdmin }
+             , V.edMeta = meta, V.edBody = body, V.edLine = fromMaybe 1 lineM
+             , V.edVocabulary = vocabulary, V.edFiles = files }
       -- the text of the file is not kept by the browser
       setHeader "Cache-Control" "no-store"
       html r
@@ -762,7 +769,9 @@ serveNewPage source = withCreatableSource source $ do
   let auto = maybe True K.scAutoLocation $ K.sourceConfig (K.sourcesConfig db) source
       folders = sortOn textOrder $ map T.pack $ Write.sourceFolders cd db source
       place = if admin then Just (V.NewPlace folders auto) else Nothing
-  r <- V.renderNewPage source place "title: " vocabulary
+  r <- V.renderEditor V.Editor
+         { V.edTarget = V.NewPage source place, V.edMeta = "title: ", V.edBody = ""
+         , V.edLine = 1, V.edVocabulary = vocabulary, V.edFiles = [] }
   setHeader "Cache-Control" "no-store"
   html r
 

@@ -5,6 +5,7 @@ module Kiwi.Search (
   , queryLang
   , searchLang
   , stripAccents
+  , Excerpt
   , excerpt
   , explainPages
   , termFields
@@ -154,7 +155,7 @@ searchLang defLang configs allSources ctxSources =
 -- start of the content without terms (they are in the title or the tags), or
 -- when no word matches among the first ones ('excerptScan'). "…" marks the
 -- cut ends.
-excerpt :: [T.Text] -> Page -> [(T.Text, Bool)]
+excerpt :: [T.Text] -> Page -> Excerpt
 excerpt terms p =
   let ws = T.words (pagePlainText p)
       termSet = S.fromList terms
@@ -174,6 +175,10 @@ excerpt terms p =
     chunksOf n xs = case splitAt n xs of
       (c, [])   -> [c]
       (c, more) -> c : chunksOf n more
+
+-- | Pieces of the text of a page, each one with True when it is a word of
+-- the query (see 'excerpt')
+type Excerpt = [(T.Text, Bool)]
 
 -- | Words of an excerpt before and after its first matching word, number of
 -- words of a page among which this word is searched, and number of words

@@ -8,10 +8,14 @@ module Kiwi.View
   , BrowseFilters
   , PagesListing (..)
   , renderSearchResults
+  , SearchResults (..)
   , renderUidSearch
+  , UidSearch (..)
   , renderDoc
   , renderEditor
-  , renderNewPage
+  , Editor (..)
+  , EditTarget (..)
+  , EditedPage (..)
   , NewPlace (..)
   , VocabularyEntry (..)
   , renderNewPageSources
@@ -19,10 +23,13 @@ module Kiwi.View
   , renderDeletePage
   , getLocales
   , renderPreview
+  , BySource
   , MetaEntry (..)
   , renderMetadata
+  , MetaFieldView (..)
   , renderMetadataEditor
   , renderDoctor
+  , Doctor (..)
   , renderLoginForm
   , renderNotFound
   , renderBadRequest
@@ -63,6 +70,7 @@ import           Kiwi.PlainText (inlinesText)
 import           Kiwi.Utils (asksK, escapeChars, getDB, tshow, askLogin, askContext)
 import           Kiwi.HtmlWriter (PageLookup, writeHtml5)
 import           Kiwi.Pandoc (linksInContext)
+import           Kiwi.Search (Excerpt)
 import           Kiwi.Files (isImagePath, servedName)
 
 
@@ -162,26 +170,23 @@ renderPage pv =
                { frActions = PageActions (pvPage pv) (pvCanWrite pv), frToc = Just $ pvDoc pv }
              (pageView pv)
 
--- | Editor of a page: its header and its body, each one with its hash, and
--- the line of the body where the editor starts (from 1); with a field for
--- the message of the commit, and the vocabulary of the header
-renderEditor :: K.Page -> Bool -> (T.Text, T.Text) -> (T.Text, T.Text) -> Int ->
-                [VocabularyEntry] -> [(T.Text, FP.FilePath)] -> ActM TL.Text
-renderEditor p canDelete (meta, metaHash) (body, bodyHash) line =
-  editorLayout (EditPage $ EditedPage p metaHash bodyHash canDelete) meta body line
+-- | What the editor shows (see 'editorView')
+data Editor = Editor
+  { edTarget :: EditTarget
+  , edMeta :: T.Text                       -- ^ the header
+  , edBody :: T.Text                       -- ^ the body
+  , edLine :: Int                          -- ^ line of the body where it starts, from 1
+  , edVocabulary :: [VocabularyEntry]      -- ^ for the header
+  , edFiles :: [(T.Text, FP.FilePath)]     -- ^ the files that the page links: uid, path
+  }
 
--- | Form of a new page in this source, with this header and an empty body
--- (see 'renderEditor')
-renderNewPage :: K.SourceName -> Maybe NewPlace -> T.Text -> [VocabularyEntry] -> ActM TL.Text
-renderNewPage source place meta vocabulary = editorLayout (NewPage source place) meta "" 1 vocabulary []
-
-editorLayout :: EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
-                [(T.Text, FP.FilePath)] -> ActM TL.Text
-editorLayout target meta body line vocabulary files =
-  renderView (frame title) { frActions = NoActions, frEditor = True } $
-    editorView target meta body line vocabulary files
+-- | Editor of a page, or form of a new page, with a field for the message of
+-- the commit
+renderEditor :: Editor -> ActM TL.Text
+renderEditor ed =
+  renderView (frame title) { frActions = NoActions, frEditor = True } $ editorView ed
   where
-    title loc = case target of
+    title loc = case edTarget ed of
       EditPage e -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle (epPage e)
       NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
 
@@ -247,29 +252,41 @@ data BrowseAll = BrowseAll
 renderBrowseAll :: Maybe T.Text -> BrowseAll -> ActM TL.Text
 renderBrowseAll switch ba = renderView (frame K.loc_Tags) $ browseView switch ba
 
--- | Results of the query, also in the search field, with the lang it was
--- processed in: the pages, each one with an excerpt of its content (see
--- 'Kiwi.Search.excerpt'), and True when other pages match but are not shown
-renderSearchResults :: K.Lang -> T.Text -> [(K.Page, [(T.Text, Bool)])] -> Bool ->
-                       ActM TL.Text
-renderSearchResults lang query pages more =
-  renderView (frame K.loc_Search) { frQuery = query } $ searchView lang query pages more
+-- | Results of a query (see 'Kiwi.Controller.serveSearch')
+data SearchResults = SearchResults
+  { srLang :: K.Lang                  -- ^ the lang it was processed in
+  , srQuery :: T.Text                 -- ^ also in the search field
+  , srPages :: [(K.Page, Excerpt)]    -- ^ each one with an excerpt of its content
+  , srMore :: Bool                    -- ^ other pages match but are not shown
+  }
 
--- | Results of the search of a uid (see 'Kiwi.Controller.serveUidSearch'):
--- the pages with this uid, the files with this uid (source, name), and the
--- pages linking it
-renderUidSearch :: T.Text -> T.Text -> [K.Page] -> [(T.Text, FilePath)] -> [K.Page] ->
-                   ActM TL.Text
-renderUidSearch query uid pages files linking =
-  renderView (frame K.loc_Search) { frQuery = query } $ uidSearchView uid pages files linking
+renderSearchResults :: SearchResults -> ActM TL.Text
+renderSearchResults sr = renderView (frame K.loc_Search) { frQuery = srQuery sr } $ searchView sr
 
--- | The doctor page, source by source: the files not loaded (path and
--- reason), the pages with broken links (with these links), and the files
--- that no page links (path and uid)
-renderDoctor :: [(T.Text, [(FilePath, T.Text)])] -> [(T.Text, [(K.Page, [T.Text])])] ->
-                [(T.Text, [(FilePath, T.Text)])] -> ActM TL.Text
-renderDoctor errors broken unlinked =
-  renderView (frame K.loc_Doctor) $ doctorView errors broken unlinked
+-- | Results of the search of a uid (see 'Kiwi.Controller.serveUidSearch')
+data UidSearch = UidSearch
+  { usQuery :: T.Text                        -- ^ in the search field
+  , usUid :: T.Text
+  , usPages :: [K.Page]                      -- ^ the pages with this uid
+  , usFiles :: [(K.SourceName, FilePath)]    -- ^ the files with this uid: source, name
+  , usLinking :: [K.Page]                    -- ^ the pages linking it
+  }
+
+renderUidSearch :: UidSearch -> ActM TL.Text
+renderUidSearch us = renderView (frame K.loc_Search) { frQuery = usQuery us } $ uidSearchView us
+
+-- | Lists source by source
+type BySource a = [(K.SourceName, [a])]
+
+-- | What the doctor page shows, source by source
+data Doctor = Doctor
+  { drErrors :: BySource (FilePath, T.Text)    -- ^ the files not loaded: path, reason
+  , drBroken :: BySource (K.Page, [T.Text])    -- ^ the pages with broken links, with these links
+  , drUnlinked :: BySource (FilePath, T.Text)  -- ^ the files that no page links: path, uid
+  }
+
+renderDoctor :: Doctor -> ActM TL.Text
+renderDoctor dr = renderView (frame K.loc_Doctor) $ doctorView dr
 
 -- | A key of a field on the metadata page
 data MetaEntry = MetaEntry { metaLabel :: T.Text  -- ^ as displayed
@@ -278,12 +295,18 @@ data MetaEntry = MetaEntry { metaLabel :: T.Text  -- ^ as displayed
                            , metaCount :: Int     -- ^ number of pages
                            }
 
--- | Metadata of the pages, by source: the fields, with a link to the pages
--- having them and a description, if any, and their keys with their sub-keys (sub-tags); for
--- the admins, a link to the metadata editor
-renderMetadata :: Bool -> [(T.Text, [(K.MetaField, Maybe T.Text, Maybe T.Text, Forest MetaEntry)])] ->
-                  ActM TL.Text
-renderMetadata admin sources = renderView (frame K.loc_Metadata) $ metadataView admin sources
+-- | A field on the metadata page
+data MetaFieldView = MetaFieldView
+  { mfField :: K.MetaField
+  , mfLink :: Maybe T.Text          -- ^ to the pages having it, if any
+  , mfDescription :: Maybe T.Text   -- ^ if any
+  , mfKeys :: Forest MetaEntry      -- ^ its keys with their sub-keys (sub-tags)
+  }
+
+-- | Metadata of the pages, by source; for the admins, a link to the
+-- metadata editor
+renderMetadata :: BySource MetaFieldView -> ActM TL.Text
+renderMetadata sources = renderView (frame K.loc_Metadata) $ metadataView sources
 
 -- | The metadata editor (admins): the script, the result of its last run or
 -- check, if any (an error, or what it did), then the syntax of the scripts
@@ -596,17 +619,15 @@ data EditedPage = EditedPage
 -- included), and whether kiwi chooses folders there (new-page-auto-location)
 data NewPlace = NewPlace { npFolders :: [T.Text], npAuto :: Bool }
 
--- | The editor of a page, or the form of a new page (see 'renderEditor',
--- 'renderNewPage'): a form with the header in a text area, and the body in
+-- | The editor of a page, or the form of a new page (see 'Editor'): a form with the header in a text area, and the body in
 -- another one, turned into a markdown editor by app.js, with the texts of
 -- its buttons and messages, the field of the message of the commit, and,
 -- for a new page and an admin, the fields of its file (see 'placeFields').
 -- The id and the hashes are empty for a new page. The link to the deletion
 -- of the page needs the admin right on it. Below the body, the frame of the files (see
 -- 'editorFiles').
-editorView :: EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
-              [(T.Text, FP.FilePath)] -> View ()
-editorView target meta body line vocabulary files = do
+editorView :: Editor -> View ()
+editorView (Editor target meta body line vocabulary files) = do
   loc <- askLoc
   form_ ([ class_ formClass, method_ "post", action_ action
          , data_ "page-url" back, data_ "line" (tshow line)
@@ -821,8 +842,8 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
 -- | The results of the query, with their number (a single result is
 -- displayed directly, see 'Kiwi.Controller.serveSearch'), and a line after
 -- them when other pages match but are not shown
-searchView :: K.Lang -> T.Text -> [(K.Page, [(T.Text, Bool)])] -> Bool -> View ()
-searchView lang query pages more = do
+searchView :: SearchResults -> View ()
+searchView (SearchResults lang query pages more) = do
   loc <- askLoc
   ctx <- asks ctxContext
   let searched = unless (T.null $ T.strip query) $
@@ -857,8 +878,8 @@ searchView lang query pages more = do
 
 -- | The pages with the uid, the files with the uid, then the pages linking
 -- it, each one with its source, in the style of the search results
-uidSearchView :: T.Text -> [K.Page] -> [(T.Text, FilePath)] -> [K.Page] -> View ()
-uidSearchView uid pages files linking = do
+uidSearchView :: UidSearch -> View ()
+uidSearchView (UidSearch _ uid pages files linking) = do
   ctx <- asks ctxContext
   let pageResult p = (K.pageTitle p, Url.inContext ctx $ Url.pageUrl p, fst $ K.pageUID p, summaryTitle p)
   div_ [class_ "search-results-page"] $ do
@@ -901,9 +922,8 @@ contextBar sources content archive = div_ [class_ "sources-selection"] $ do
 
 -- | The pages with broken links, each one with the ids of its broken links,
 -- in a section by source
-doctorView :: [(T.Text, [(FilePath, T.Text)])] -> [(T.Text, [(K.Page, [T.Text])])] ->
-              [(T.Text, [(FilePath, T.Text)])] -> View ()
-doctorView errors broken unlinked = do
+doctorView :: Doctor -> View ()
+doctorView (Doctor errors broken unlinked) = do
   loc <- askLoc
   div_ [class_ "doctor-page"] $ do
     h1_ [class_ "page-title"] $ locText K.loc_Doctor
@@ -936,10 +956,10 @@ doctorView errors broken unlinked = do
 
 -- | One section by source, one frame by field, one key by line, the sub-keys
 -- in a nested list
-metadataView :: Bool -> [(T.Text, [(K.MetaField, Maybe T.Text, Maybe T.Text, Forest MetaEntry)])] ->
-                View ()
-metadataView admin sources = do
+metadataView :: BySource MetaFieldView -> View ()
+metadataView sources = do
   loc <- askLoc
+  admin <- asks ctxIsAdmin
   let entryTree (Node e children) = li_ $ do
         div_ [class_ "meta-entry"] $ do
           a_ [href_ (metaLink e), class_ "key"] $ toHtml $ metaLabel e
@@ -954,7 +974,7 @@ metadataView admin sources = do
       h2_ $ toHtml source
       -- the name of a custom field is a link to the pages having it, its
       -- description as title
-      forM_ fields $ \(field, fieldLink, descriptionM, entries) ->
+      forM_ fields $ \(MetaFieldView field fieldLink descriptionM entries) ->
         fieldset_ [class_ "flex", class_ (fieldClass field)] $ do
           legend_ (maybe [] (\d -> [title_ d]) descriptionM) $ case fieldLink of
             Nothing -> toHtml $ fieldName loc field
