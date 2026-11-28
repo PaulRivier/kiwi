@@ -29,12 +29,16 @@ module Kiwi.View
   , renderForbidden
   , renderServerError
   , insertFileLink
-  , cmLink     -- exported for tests
-  , pageView   -- exported for tests
+  , cmLink        -- exported for tests
+  , pageView      -- exported for tests
+  , runView       -- exported for tests
+  , anonymousCtx  -- exported for tests
   ) where
 
 import           Control.Monad (forM_, unless, when)
+import           Control.Monad.Reader (Reader, asks, runReader)
 import qualified Data.Aeson as A
+import           Data.Functor.Identity (runIdentity)
 import           Data.List (intersperse)
 import           Data.Maybe (fromMaybe, isJust, isNothing)
 import qualified Data.Set as S
@@ -43,7 +47,7 @@ import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
 import           Data.Tree (Forest, Tree (..))
 import           Lucid
-import           Lucid.Base (makeAttributes)
+import           Lucid.Base (commuteHtmlT2, hoistHtmlT, makeAttributes)
 import qualified Text.Pandoc.Definition as PD
 import qualified Text.Pandoc.Walk as PW
 import qualified System.FilePath as FP
@@ -62,15 +66,13 @@ import           Kiwi.Pandoc (linksInContext)
 import           Kiwi.Files (isImagePath, servedName)
 
 
--- | What the layout needs to know about the current request
+-- | What the views know about the current request
 data ViewCtx = ViewCtx { ctxLocales :: K.Locales
                        , ctxLogin   :: Maybe T.Text   -- ^ user id
                        , ctxIsAdmin :: Bool
                        , ctxCanEdit :: Bool           -- ^ an editor is set
                        , ctxToc     :: K.TocSetting
                        , ctxContext :: K.Context      -- ^ navigation context
-                       , ctxQuery   :: T.Text         -- ^ in the search field
-                       , ctxEditor  :: Bool           -- ^ the page has an editor
                        -- | the sources where the user can create a page
                        , ctxCreatable :: [T.Text]
                        }
@@ -82,12 +84,35 @@ getViewCtx = ViewCtx <$> getLocales
                      <*> (isJust <$> asksK K.editorCommand)
                      <*> asksK K.tocSetting
                      <*> askContext
-                     <*> pure T.empty
-                     <*> pure False
                      <*> (Auth.creatableSources <$> getDB <*> askLogin)
+
+-- | The request of an anonymous user, with these texts and this navigation
+-- context: no editor, the table of contents shown, no source to create in
+anonymousCtx :: K.Locales -> K.Context -> ViewCtx
+anonymousCtx loc ctx = ViewCtx loc Nothing False False K.TocOn ctx []
 
 getLocales :: ActM K.Locales
 getLocales = Loc.locales <$> asksK K.uiLang
+
+-- | HTML that reads what it needs of the request (see 'ViewCtx'): its texts
+-- by 'askLoc', its navigation context by @asks ctxContext@
+type View = HtmlT (Reader ViewCtx)
+
+runView :: ViewCtx -> View () -> Html ()
+runView vctx v = runReader (commuteHtmlT2 v) vctx
+
+-- | HTML that reads nothing of the request (a document of 'writeHtml5') in a
+-- view
+fromHtml :: Html () -> View ()
+fromHtml = hoistHtmlT (pure . runIdentity)
+
+-- | The texts of the interface
+askLoc :: View K.Locales
+askLoc = asks ctxLocales
+
+-- | One text of the interface
+locText :: (K.Locales -> T.Text) -> View ()
+locText f = toHtml . f =<< askLoc
 
 -- | Actions of the navigation bar
 data Actions = PageActions K.Page Bool  -- ^ edit the page in the browser (with
@@ -97,12 +122,25 @@ data Actions = PageActions K.Page Bool  -- ^ edit the page in the browser (with
              | ReloadAction
              | NoActions           -- ^ documentation views
 
--- | Renders a complete HTML document: title, admin actions, document of the
--- ToC (if any) and content
-renderView :: T.Text -> Actions -> Maybe PD.Pandoc -> Html () -> ActM TL.Text
-renderView title actions tocDoc content = do
-  ctx <- getViewCtx
-  return $ renderText $ layout ctx title actions tocDoc content
+-- | What surrounds the content of a page (see 'layout')
+data Frame = Frame
+  { frTitle   :: K.Locales -> T.Text  -- ^ title of the page
+  , frActions :: Actions              -- ^ buttons of the navigation bar
+  , frToc     :: Maybe PD.Pandoc      -- ^ document of the table of contents
+  , frQuery   :: T.Text               -- ^ text of the search field
+  , frEditor  :: Bool                 -- ^ loads the markdown editor
+  }
+
+-- | A frame with this title: reload button, no table of contents, empty
+-- search field, no editor
+frame :: (K.Locales -> T.Text) -> Frame
+frame title = Frame title ReloadAction Nothing T.empty False
+
+-- | Renders a complete HTML document: the frame and the content
+renderView :: Frame -> View () -> ActM TL.Text
+renderView fr content = do
+  vctx <- getViewCtx
+  return $ renderText $ runView vctx $ layout fr content
 
 
 -- | What the view of a page shows
@@ -119,11 +157,10 @@ data PageView = PageView
 
 -- | A page, its document and the pages linking to it (see 'PageView')
 renderPage :: PageView -> ActM TL.Text
-renderPage pv = do
-  loc <- getLocales
-  ctx <- askContext
-  renderView (K.pageTitle $ pvPage pv) (PageActions (pvPage pv) (pvCanWrite pv)) (Just $ pvDoc pv)
-             (pageView loc ctx pv)
+renderPage pv =
+  renderView (frame $ const $ K.pageTitle $ pvPage pv)
+               { frActions = PageActions (pvPage pv) (pvCanWrite pv), frToc = Just $ pvDoc pv }
+             (pageView pv)
 
 -- | Editor of a page: its header and its body, each one with its hash, and
 -- the line of the body where the editor starts (from 1); with a field for
@@ -140,23 +177,20 @@ renderNewPage source place meta vocabulary = editorLayout (NewPage source place)
 
 editorLayout :: EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
                 [(T.Text, FP.FilePath)] -> ActM TL.Text
-editorLayout target meta body line vocabulary files = do
-  vctx <- getViewCtx
-  let loc = ctxLocales vctx
-      title = case target of
-        EditPage e -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle (epPage e)
-        NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
-  return $ renderText $
-    layout vctx { ctxEditor = True } title NoActions Nothing $
-      editorView loc target meta body line vocabulary files
+editorLayout target meta body line vocabulary files =
+  renderView (frame title) { frActions = NoActions, frEditor = True } $
+    editorView target meta body line vocabulary files
+  where
+    title loc = case target of
+      EditPage e -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle (epPage e)
+      NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
 
 -- | The sources where the user can create a page, each one a link to the
 -- form of a new page there
 renderNewPageSources :: [T.Text] -> ActM TL.Text
-renderNewPageSources sources = do
-  loc <- getLocales
-  renderView (K.loc_NewPage loc) ReloadAction Nothing $ div_ [class_ "new-page-sources"] $ do
-    h1_ $ toHtml $ K.loc_NewPageSource loc
+renderNewPageSources sources =
+  renderView (frame K.loc_NewPage) $ div_ [class_ "new-page-sources"] $ do
+    h1_ $ locText K.loc_NewPageSource
     ul_ $ forM_ sources $ \s -> li_ $ a_ [href_ (Url.newPageUrl s)] $ toHtml s
 
 -- | HTML of a document previewed in the editor, with the links to the pages
@@ -168,10 +202,11 @@ renderPreview findPage doc = renderText $ writeHtml5 findPage doc
 -- given
 renderDoc :: T.Text -> Maybe T.Text -> PD.Pandoc -> ActM TL.Text
 renderDoc title headingM doc =
-  renderView title NoActions (Just doc) $ div_ [class_ "page-view"] $ do
-    forM_ headingM $ h1_ [class_ "page-title"] . toHtml
-    -- links of embedded documents are not relative to any source
-    div_ [class_ "document"] $ writeHtml5 (const $ Just Nothing) doc
+  renderView (frame $ const title) { frActions = NoActions, frToc = Just doc } $
+    div_ [class_ "page-view"] $ do
+      forM_ headingM $ h1_ [class_ "page-title"] . toHtml
+      -- links of embedded documents are not relative to any source
+      div_ [class_ "document"] $ fromHtml $ writeHtml5 (const $ Just Nothing) doc
 
 -- | Key of an union field, with a link to add it to the request, or to
 -- remove it when it is selected
@@ -210,44 +245,31 @@ data BrowseAll = BrowseAll
 -- | The browse page, with a link to switch between the archives and the
 -- other pages, if any
 renderBrowseAll :: Maybe T.Text -> BrowseAll -> ActM TL.Text
-renderBrowseAll switch ba = do
-  loc <- getLocales
-  ctx <- askContext
-  renderView (K.loc_Tags loc) ReloadAction Nothing $ browseView loc ctx switch ba
+renderBrowseAll switch ba = renderView (frame K.loc_Tags) $ browseView switch ba
 
 -- | Results of the query, also in the search field, with the lang it was
 -- processed in: the pages, each one with an excerpt of its content (see
 -- 'Kiwi.Search.excerpt'), and True when other pages match but are not shown
 renderSearchResults :: K.Lang -> T.Text -> [(K.Page, [(T.Text, Bool)])] -> Bool ->
                        ActM TL.Text
-renderSearchResults lang query pages more = do
-  vctx <- getViewCtx
-  let loc = ctxLocales vctx
-  return $ renderText $
-    layout vctx { ctxQuery = query } (K.loc_Search loc) ReloadAction Nothing $
-      searchView loc (ctxContext vctx) lang query pages more
+renderSearchResults lang query pages more =
+  renderView (frame K.loc_Search) { frQuery = query } $ searchView lang query pages more
 
 -- | Results of the search of a uid (see 'Kiwi.Controller.serveUidSearch'):
 -- the pages with this uid, the files with this uid (source, name), and the
 -- pages linking it
 renderUidSearch :: T.Text -> T.Text -> [K.Page] -> [(T.Text, FilePath)] -> [K.Page] ->
                    ActM TL.Text
-renderUidSearch query uid pages files linking = do
-  vctx <- getViewCtx
-  let loc = ctxLocales vctx
-  return $ renderText $
-    layout vctx { ctxQuery = query } (K.loc_Search loc) ReloadAction Nothing $
-      uidSearchView loc (ctxContext vctx) uid pages files linking
+renderUidSearch query uid pages files linking =
+  renderView (frame K.loc_Search) { frQuery = query } $ uidSearchView uid pages files linking
 
 -- | The doctor page, source by source: the files not loaded (path and
 -- reason), the pages with broken links (with these links), and the files
 -- that no page links (path and uid)
 renderDoctor :: [(T.Text, [(FilePath, T.Text)])] -> [(T.Text, [(K.Page, [T.Text])])] ->
                 [(T.Text, [(FilePath, T.Text)])] -> ActM TL.Text
-renderDoctor errors broken unlinked = do
-  loc <- getLocales
-  ctx <- askContext
-  renderView (K.loc_Doctor loc) ReloadAction Nothing $ doctorView loc ctx errors broken unlinked
+renderDoctor errors broken unlinked =
+  renderView (frame K.loc_Doctor) $ doctorView errors broken unlinked
 
 -- | A key of a field on the metadata page
 data MetaEntry = MetaEntry { metaLabel :: T.Text  -- ^ as displayed
@@ -261,55 +283,46 @@ data MetaEntry = MetaEntry { metaLabel :: T.Text  -- ^ as displayed
 -- the admins, a link to the metadata editor
 renderMetadata :: Bool -> [(T.Text, [(K.MetaField, Maybe T.Text, Maybe T.Text, Forest MetaEntry)])] ->
                   ActM TL.Text
-renderMetadata admin sources = do
-  loc <- getLocales
-  renderView (K.loc_Metadata loc) ReloadAction Nothing $ metadataView loc admin sources
+renderMetadata admin sources = renderView (frame K.loc_Metadata) $ metadataView admin sources
 
 -- | The metadata editor (admins): the script, the result of its last run or
 -- check, if any (an error, or what it did), then the syntax of the scripts
 renderMetadataEditor :: T.Text -> Maybe (Either T.Text [T.Text]) -> Either String PD.Pandoc ->
                         ActM TL.Text
-renderMetadataEditor script result guide = do
-  loc <- getLocales
-  renderView (K.loc_MetadataEditor loc) NoActions Nothing $ div_ [class_ "metadata-editor"] $ do
-    h1_ [class_ "page-title"] $ toHtml $ K.loc_MetadataEditor loc
+renderMetadataEditor script result guide =
+  renderView (frame K.loc_MetadataEditor) { frActions = NoActions } $ div_ [class_ "metadata-editor"] $ do
+    h1_ [class_ "page-title"] $ locText K.loc_MetadataEditor
     forM_ result $ \r -> case r of
       Left err -> pre_ [class_ "script-result script-error"] $ toHtml err
       Right ls -> pre_ [class_ "script-result"] $ toHtml $ T.unlines ls
     form_ [action_ "/metadata-editor", method_ "post", class_ "metadata-script"] $ do
-      p_ [class_ "help"] $ toHtml $ K.loc_MetaScriptHelp loc
+      p_ [class_ "help"] $ locText K.loc_MetaScriptHelp
       -- the browser drops a newline at the start of a textarea
       textarea_ [name_ "script", rows_ "14", spellcheck_ "false"] $ toHtml ("\n" <> script)
       div_ [class_ "buttons"] $ do
-        button_ [type_ "submit", name_ "action", value_ "check"] $ toHtml $ K.loc_Check loc
-        button_ [type_ "submit", name_ "action", value_ "apply"] $ toHtml $ K.loc_Apply loc
+        button_ [type_ "submit", name_ "action", value_ "check"] $ locText K.loc_Check
+        button_ [type_ "submit", name_ "action", value_ "apply"] $ locText K.loc_Apply
     -- links of embedded documents are not relative to any source
     case guide of
-      Right doc -> div_ [class_ "document"] $ writeHtml5 (const $ Just Nothing) doc
+      Right doc -> div_ [class_ "document"] $ fromHtml $ writeHtml5 (const $ Just Nothing) doc
       Left err -> pre_ [class_ "script-error"] $ toHtml err
 
 -- | Login form, with an error message if previous attempt failed
 renderLoginForm :: Bool -> ActM TL.Text
-renderLoginForm failed = do
-  loc <- getLocales
-  renderView (K.loc_Login loc) ReloadAction Nothing $ loginView loc failed
+renderLoginForm failed = renderView (frame K.loc_Login) $ loginView failed
 
 -- | A page of an error, its title alone (one of the locales)
 errorPage :: (K.Locales -> T.Text) -> ActM TL.Text
-errorPage title = do
-  loc <- getLocales
-  renderView (title loc) ReloadAction Nothing $ h1_ $ toHtml $ title loc
+errorPage title = renderView (frame title) $ h1_ $ locText title
 
 renderNotFound :: ActM TL.Text
 renderNotFound = errorPage K.loc_NotFound
 
 -- | Invalid request, with the reason
 renderBadRequest :: T.Text -> ActM TL.Text
-renderBadRequest err = do
-  loc <- getLocales
-  renderView (K.loc_BadRequest loc) ReloadAction Nothing $ do
-    h1_ $ toHtml $ K.loc_BadRequest loc
-    p_ $ toHtml err
+renderBadRequest err = renderView (frame K.loc_BadRequest) $ do
+  h1_ $ locText K.loc_BadRequest
+  p_ $ toHtml err
 
 renderForbidden :: ActM TL.Text
 renderForbidden = errorPage K.loc_Forbidden
@@ -322,76 +335,77 @@ renderServerError = errorPage K.loc_ServerError
 -- * Layout
 
 -- | The theme is app.css and app.js, they load the other files they need
-layout :: ViewCtx -> T.Text -> Actions -> Maybe PD.Pandoc -> Html () -> Html ()
-layout ctx title actions tocDoc content = do
+layout :: Frame -> View () -> View ()
+layout fr content = do
+  loc <- askLoc
   doctype_
   html_ [lang_ (K.loc_LangCode loc)] $ do
     head_ $ do
       meta_ [charset_ "utf-8"]
       meta_ [name_ "viewport", content_ "width=device-width, initial-scale=1"]
       meta_ [name_ "description", content_ "Kiwi is a powerful personal wiki system"]
-      title_ $ toHtml title
+      title_ $ toHtml $ frTitle fr loc
       link_ [rel_ "icon", href_ "/static/favicon.ico"]
       -- the markdown editor (EasyMDE) runs before app.js, which uses it; its
       -- styles come first, the theme overrides them
-      when (ctxEditor ctx) $ do
+      when (frEditor fr) $ do
         link_ [rel_ "stylesheet", href_ "/static/vendor/easymde.min.css"]
         script_ [src_ "/static/vendor/easymde.min.js", defer_ ""] T.empty
       link_ [rel_ "stylesheet", href_ "/static/css/app.css"]
       script_ [type_ "module", src_ "/static/js/app.js"] T.empty
     body_ $ do
-      loginBox ctx
-      forM_ tocDoc $ toc loc (ctxToc ctx)
+      loginBox
+      forM_ (frToc fr) toc
       div_ [class_ "layout"] $ do
-        navigation ctx actions
+        navigation fr
         main_ [class_ "page-content"] content
-      footer loc (ctxContext ctx)
-  where
-    loc = ctxLocales ctx
+      footer
 
 
-navigation :: ViewCtx -> Actions -> Html ()
-navigation ctx actions = nav_ [class_ "top-nav"] $ do
-  a_ [ href_ (Url.inContext (ctxContext ctx) "/browse"), class_ "icon"
-     , title_ (K.loc_Tags loc) ] $ icon "tags"
-  div_ [class_ "nav-actions"] $ do
-    case actions of
-      PageActions p canWrite -> do
-        let (source, pId) = K.pageUID p
-        when canWrite $
-          a_ [ href_ (Url.editUrl $ K.pageUID p), class_ "icon edit-page"
-             , title_ (K.loc_EditPage loc) ] $ icon "edit"
-        -- without editor in the config, the local edition is disabled
-        when (admin && ctxCanEdit ctx) $
-          iconButton "edit-locally" (K.loc_EditLocally loc)
-            ([data_ "page-source" source, data_ "page-id" pId] <> actionAlerts loc) "edit-local"
-        when (admin || canWrite) $ copyButton (K.loc_CopyLink loc) (cmLink p)
-        when admin reload
-      ReloadAction -> when admin reload
-      NoActions -> mempty
-    case actions of
-      PageActions p _ -> newPage (Just $ fst $ K.pageUID p)
-      ReloadAction -> newPage Nothing
-      NoActions -> mempty
-    searchForm loc (ctxContext ctx) (ctxQuery ctx) False
-  where
-    loc = ctxLocales ctx
-    admin = ctxIsAdmin ctx
-    -- a new page in the source of the page, else in the only source of the
-    -- context (or the only one where the user can create), else the choice
-    -- of the source
-    creatable = ctxCreatable ctx
-    newPage sourceM = unless (null creatable) $
-      a_ [ href_ (newPageTarget sourceM), class_ "icon new-page"
-         , title_ (K.loc_NewPage loc) ] $ icon "new"
-    newPageTarget sourceM = case sourceM of
-      Just s | s `elem` creatable -> Url.newPageUrl s
-      _ -> let inCtx = K.contextSources (ctxContext ctx)
-               candidates = if S.null inCtx then creatable else filter (`S.member` inCtx) creatable
-           in case candidates of
-                [s] -> Url.newPageUrl s
-                _ -> "/new"
-    reload = iconButton "reload" (K.loc_Reload loc) (actionAlerts loc) "reload"
+navigation :: Frame -> View ()
+navigation fr = do
+  loc <- askLoc
+  ctx <- asks ctxContext
+  admin <- asks ctxIsAdmin
+  canEdit <- asks ctxCanEdit
+  -- a new page in the source of the page, else in the only source of the
+  -- context (or the only one where the user can create), else the choice
+  -- of the source
+  creatable <- asks ctxCreatable
+  let newPage sourceM = unless (null creatable) $
+        a_ [ href_ (newPageTarget sourceM), class_ "icon new-page"
+           , title_ (K.loc_NewPage loc) ] $ icon "new"
+      newPageTarget sourceM = case sourceM of
+        Just s | s `elem` creatable -> Url.newPageUrl s
+        _ -> let inCtx = K.contextSources ctx
+                 candidates = if S.null inCtx then creatable else filter (`S.member` inCtx) creatable
+             in case candidates of
+                  [s] -> Url.newPageUrl s
+                  _ -> "/new"
+      reload = iconButton "reload" (K.loc_Reload loc) (actionAlerts loc) "reload"
+  nav_ [class_ "top-nav"] $ do
+    a_ [ href_ (Url.inContext ctx "/browse"), class_ "icon"
+       , title_ (K.loc_Tags loc) ] $ icon "tags"
+    div_ [class_ "nav-actions"] $ do
+      case frActions fr of
+        PageActions p canWrite -> do
+          let (source, pId) = K.pageUID p
+          when canWrite $
+            a_ [ href_ (Url.editUrl $ K.pageUID p), class_ "icon edit-page"
+               , title_ (K.loc_EditPage loc) ] $ icon "edit"
+          -- without editor in the config, the local edition is disabled
+          when (admin && canEdit) $
+            iconButton "edit-locally" (K.loc_EditLocally loc)
+              ([data_ "page-source" source, data_ "page-id" pId] <> actionAlerts loc) "edit-local"
+          when (admin || canWrite) $ copyButton (K.loc_CopyLink loc) (cmLink p)
+          when admin reload
+        ReloadAction -> when admin reload
+        NoActions -> mempty
+      case frActions fr of
+        PageActions p _ -> newPage (Just $ fst $ K.pageUID p)
+        ReloadAction -> newPage Nothing
+        NoActions -> mempty
+      searchForm (frQuery fr) False
 
 -- | Texts of the alerts shown by app.js when an action fails
 actionAlerts :: K.Locales -> [Attributes]
@@ -400,15 +414,16 @@ actionAlerts loc = [ data_ "error-session" (K.loc_ActionSession loc)
                    , data_ "error-failed" (K.loc_ActionFailed loc) ]
 
 -- | Field of the message added to the commit of a change, with its value
-commitMessageField :: K.Locales -> T.Text -> Html ()
-commitMessageField loc value =
+commitMessageField :: T.Text -> View ()
+commitMessageField value = do
+  loc <- askLoc
   input_ $ [ type_ "text", name_ "message", class_ "commit-message", maxlength_ "2000"
            , placeholder_ (K.loc_CommitMessage loc), title_ (K.loc_CommitMessage loc) ] ++
            [ value_ value | not (T.null value) ]
 
 -- | Data for app.js, as JSON in a script element of this id (a block of
 -- data, never run): no "<", so that no value can end the element
-jsonScript :: A.ToJSON a => T.Text -> a -> Html ()
+jsonScript :: (Monad m, A.ToJSON a) => T.Text -> a -> HtmlT m ()
 jsonScript ident v = script_ [type_ "application/json", id_ ident] $
   T.replace "<" "\\u003c" $ TL.toStrict $ TLE.decodeUtf8 $ A.encode v
 
@@ -436,31 +451,37 @@ cmLinkTo text target = T.concat ["[", escapeChars "[]\\" text, "](", target, ")"
 
 -- | Links to the documentation, in new tabs, out of the navigation context,
 -- except the archive mode of the metadata and of the doctor
-footer :: K.Locales -> K.Context -> Html ()
-footer loc ctx = footer_ [class_ "site-footer"] $
-  forM_ [ (K.loc_Metadata loc, Url.inContext metaCtx "/metadata")
-        , (K.loc_Doctor loc, Url.inContext metaCtx "/doctor")
-        , ("README", "/readme"), ("CommonMark", "/commonmark") ] $ \(label, target) ->
-    a_ [href_ target, target_ "_blank", rel_ "noopener"] $ toHtml label
-  where metaCtx = ctx { K.contextSources = S.empty }
+footer :: View ()
+footer = do
+  loc <- askLoc
+  ctx <- asks ctxContext
+  let metaCtx = ctx { K.contextSources = S.empty }
+  footer_ [class_ "site-footer"] $
+    forM_ [ (K.loc_Metadata loc, Url.inContext metaCtx "/metadata")
+          , (K.loc_Doctor loc, Url.inContext metaCtx "/doctor")
+          , ("README", "/readme"), ("CommonMark", "/commonmark") ] $ \(label, target) ->
+      a_ [href_ target, target_ "_blank", rel_ "noopener"] $ toHtml label
 
 
-loginBox :: ViewCtx -> Html ()
-loginBox ctx = div_ [class_ "layout-login"] $ case ctxLogin ctx of
-  Just user -> do
-    span_ [class_ "username"] $ toHtml user
-    form_ [action_ "/logout", method_ "post"] $
-      button_ [type_ "submit", class_ "icon logout", title_ (K.loc_Logout loc)] $
-        icon "logout"
-  Nothing -> a_ [href_ "/login", class_ "login"] $ toHtml $ K.loc_Login loc
-  where
-    loc = ctxLocales ctx
+loginBox :: View ()
+loginBox = do
+  user <- asks ctxLogin
+  div_ [class_ "layout-login"] $ case user of
+    Just u -> do
+      span_ [class_ "username"] $ toHtml u
+      form_ [action_ "/logout", method_ "post"] $ do
+        loc <- askLoc
+        button_ [type_ "submit", class_ "icon logout", title_ (K.loc_Logout loc)] $
+          icon "logout"
+    Nothing -> a_ [href_ "/login", class_ "login"] $ locText K.loc_Login
 
 
 -- | The search is done in the navigation context. The field has the given
 -- query.
-searchForm :: K.Locales -> K.Context -> T.Text -> Bool -> Html ()
-searchForm loc ctx query focus =
+searchForm :: T.Text -> Bool -> View ()
+searchForm query focus = do
+  loc <- askLoc
+  ctx <- asks ctxContext
   form_ [action_ "/search", method_ "get", class_ "search"] $ do
     input_ [ name_ "query", type_ "search"
            , if T.null query then mempty else value_ query
@@ -471,25 +492,27 @@ searchForm loc ctx query focus =
 
 -- | Table of contents of the document headings (levels 1&2), with the
 -- setting "auto", only for documents with many headings
-toc :: K.Locales -> K.TocSetting -> PD.Pandoc -> Html ()
-toc loc setting doc = when visible $
-  nav_ [class_ "toc", makeAttributes "aria-label" (K.loc_Contents loc)] $
-    tocList headings
+toc :: PD.Pandoc -> View ()
+toc doc = do
+  loc <- askLoc
+  setting <- asks ctxToc
+  let visible = case setting of
+        K.TocOn   -> not (null headings)
+        K.TocAuto -> length headings > 5
+        K.TocOff  -> False
+  when visible $
+    nav_ [class_ "toc", makeAttributes "aria-label" (K.loc_Contents loc)] $
+      tocList headings
   where
     headings = PW.query heading doc
     heading (PD.Header lvl (ident, _, _) ils)
       | lvl <= 2, not (T.null ident) = [(lvl, ident, inlinesText ils)]
     heading _ = []
-    visible = case setting of
-      K.TocOn   -> not (null headings)
-      K.TocAuto -> length headings > 5
-      K.TocOff  -> False
 
 -- | Nested lists : a heading contains the following deeper headings
-tocList :: [(Int, T.Text, T.Text)] -> Html ()
+tocList :: Monad m => [(Int, T.Text, T.Text)] -> HtmlT m ()
 tocList hs = unless (null hs) $ ul_ $ go hs
   where
-    go :: [(Int, T.Text, T.Text)] -> Html ()
     go [] = mempty
     go ((lvl, ident, label) : rest) =
       let (sub, next) = span (\(l, _, _) -> l > lvl) rest
@@ -500,56 +523,59 @@ tocList hs = unless (null hs) $ ul_ $ go hs
 
 -- | A page. With the write right, its document has the URL of its editor,
 -- to edit it from one of its blocks (see 'Kiwi.HtmlWriter.lineKey').
-pageView :: K.Locales -> K.Context -> PageView -> Html ()
-pageView loc ctx (PageView p canWrite doc findPage backlinks related keywords) = div_ [class_ "page-view"] $ do
-  contextBar loc [fst $ K.pageUID p]
-    (linksList "tags-list" [ (prettyTag t, browseLink K.FieldTag (K.KeyText t))
-                           | t <- K.pageTags p ])
-    (K.contextArchive ctx)
-  h1_ [class_ "page-title", pageLang] $ toHtml $ K.pageTitle p
-  -- metadata: the summary (plain text, in the lang of the page), then the
-  -- custom metadata as a two-column table: the names of the fields (links to
-  -- the pages having them), then their values
-  unless (isNothing (K.pageSummary p) && null (K.pageCustomMeta p)) $
-    fieldset_ [class_ "flex page-meta"] $ do
-      forM_ (K.pageSummary p) $ \s -> p_ [class_ "page-summary", pageLang] $ toHtml s
-      unless (null $ K.pageCustomMeta p) $
-        dl_ [class_ "page-meta-list"] $ forM_ (K.pageCustomMeta p) $ \cmd -> do
-          dt_ $ a_ [ class_ "field", title_ (K.loc_PagesWithField loc)
-                   , href_ $ Browse.browseUrl ctx $ Browse.addFieldToReq contextReq
-                                                      (K.FieldCustom $ K.cmdName cmd) ] $
-            toHtml $ K.cmdName cmd
-          dd_ $ sequence_ $ intersperse " "
-            [ link (K.showValue k, browseLink (K.FieldCustom $ K.cmdName cmd) k)
-            | k <- K.cmdKeys cmd ]
-  div_ ([class_ "document", pageLang] ++
-        if canWrite then [ data_ "edit-url" (Url.editUrl $ K.pageUID p)
-                         , data_ "edit-title" (K.loc_EditBlock loc) ] else []) $
-    writeHtml5 findPage $ linksInContext ctx doc
-  -- the backlinks, each one marked by an icon, then the related pages (see
-  -- "Kiwi.Related"), in one list
-  unless (null backlinks && null related) $
-    fieldset_ [class_ "flex related"] $ do
-      legend_ $ toHtml $ K.loc_RelatedPages loc
-      ul_ [class_ "flex-hz pages-list related"] $ do
-        forM_ backlinks $ \pg -> li_ [class_ "backlink"] $ pageItem pg $
-          img_ [ src_ "/static/images/backlink.svg", class_ "backlink"
-               , alt_ (K.loc_Backlink loc), title_ (K.loc_Backlink loc) ]
-        forM_ related $ \pg -> li_ $ pageItem pg mempty
-  -- the keywords (see "Kiwi.Keywords"), the best first, each one a search of
-  -- the pages having it, in the lang of the page
-  unless (null keywords) $
-    fieldset_ [class_ "flex keywords"] $ do
-      legend_ $ toHtml $ K.loc_Keywords loc
-      ul_ [class_ "flex-hz keywords", pageLang] $ forM_ keywords $ \k ->
-        li_ $ a_ [href_ $ Url.searchUrl ctx (K.langCode (K.pageLang p) <> ":" <> k)] $ toHtml k
+pageView :: PageView -> View ()
+pageView (PageView p canWrite doc findPage backlinks related keywords) = do
+  loc <- askLoc
+  ctx <- asks ctxContext
+  let pageItem pg mark = pageAnchor pg $ mark >> toHtml (K.pageTitle pg)
+      contextReq = Browse.sourcesReq $ K.contextSources ctx
+      browseLink f k = Browse.browseUrl ctx $ Browse.addToReq contextReq (f, k)
+  div_ [class_ "page-view"] $ do
+    contextBar [fst $ K.pageUID p]
+      (linksList "tags-list" [ (prettyTag t, browseLink K.FieldTag (K.KeyText t))
+                             | t <- K.pageTags p ])
+      (K.contextArchive ctx)
+    h1_ [class_ "page-title", pageLang] $ toHtml $ K.pageTitle p
+    -- metadata: the summary (plain text, in the lang of the page), then the
+    -- custom metadata as a two-column table: the names of the fields (links to
+    -- the pages having them), then their values
+    unless (isNothing (K.pageSummary p) && null (K.pageCustomMeta p)) $
+      fieldset_ [class_ "flex page-meta"] $ do
+        forM_ (K.pageSummary p) $ \s -> p_ [class_ "page-summary", pageLang] $ toHtml s
+        unless (null $ K.pageCustomMeta p) $
+          dl_ [class_ "page-meta-list"] $ forM_ (K.pageCustomMeta p) $ \cmd -> do
+            dt_ $ a_ [ class_ "field", title_ (K.loc_PagesWithField loc)
+                     , href_ $ Browse.browseUrl ctx $ Browse.addFieldToReq contextReq
+                                                        (K.FieldCustom $ K.cmdName cmd) ] $
+              toHtml $ K.cmdName cmd
+            dd_ $ sequence_ $ intersperse " "
+              [ link (K.showValue k, browseLink (K.FieldCustom $ K.cmdName cmd) k)
+              | k <- K.cmdKeys cmd ]
+    div_ ([class_ "document", pageLang] ++
+          if canWrite then [ data_ "edit-url" (Url.editUrl $ K.pageUID p)
+                           , data_ "edit-title" (K.loc_EditBlock loc) ] else []) $
+      fromHtml $ writeHtml5 findPage $ linksInContext ctx doc
+    -- the backlinks, each one marked by an icon, then the related pages (see
+    -- "Kiwi.Related"), in one list
+    unless (null backlinks && null related) $
+      fieldset_ [class_ "flex related"] $ do
+        legend_ $ locText K.loc_RelatedPages
+        ul_ [class_ "flex-hz pages-list related"] $ do
+          forM_ backlinks $ \pg -> li_ [class_ "backlink"] $ pageItem pg $
+            img_ [ src_ "/static/images/backlink.svg", class_ "backlink"
+                 , alt_ (K.loc_Backlink loc), title_ (K.loc_Backlink loc) ]
+          forM_ related $ \pg -> li_ $ pageItem pg mempty
+    -- the keywords (see "Kiwi.Keywords"), the best first, each one a search of
+    -- the pages having it, in the lang of the page
+    unless (null keywords) $
+      fieldset_ [class_ "flex keywords"] $ do
+        legend_ $ locText K.loc_Keywords
+        ul_ [class_ "flex-hz keywords", pageLang] $ forM_ keywords $ \k ->
+          li_ $ a_ [href_ $ Url.searchUrl ctx (K.langCode (K.pageLang p) <> ":" <> k)] $ toHtml k
   where
     -- the title and the document are in the lang of the page, the rest in
     -- the lang of the interface
     pageLang = lang_ $ K.langCode $ K.pageLang p
-    pageItem pg mark = pageAnchor ctx pg $ mark >> toHtml (K.pageTitle pg)
-    contextReq = Browse.sourcesReq $ K.contextSources ctx
-    browseLink f k = Browse.browseUrl ctx $ Browse.addToReq contextReq (f, k)
 
 
 -- | What the editor writes: a page (with the hashes of its header and its
@@ -578,9 +604,10 @@ data NewPlace = NewPlace { npFolders :: [T.Text], npAuto :: Bool }
 -- The id and the hashes are empty for a new page. The link to the deletion
 -- of the page needs the admin right on it. Below the body, the frame of the files (see
 -- 'editorFiles').
-editorView :: K.Locales -> EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
-              [(T.Text, FP.FilePath)] -> Html ()
-editorView loc target meta body line vocabulary files =
+editorView :: EditTarget -> T.Text -> T.Text -> Int -> [VocabularyEntry] ->
+              [(T.Text, FP.FilePath)] -> View ()
+editorView target meta body line vocabulary files = do
+  loc <- askLoc
   form_ ([ class_ formClass, method_ "post", action_ action
          , data_ "page-url" back, data_ "line" (tshow line)
          , data_ "error-conflict" (K.loc_SaveConflict loc)
@@ -601,23 +628,23 @@ editorView loc target meta body line vocabulary files =
     input_ [type_ "hidden", name_ "meta-hash", value_ metaHash]
     input_ [type_ "hidden", name_ "body-hash", value_ bodyHash]
     -- the browser drops a newline at the start of a textarea
-    label_ [class_ "editor-label", for_ "editor-meta"] $ toHtml (K.loc_EditorMeta loc)
+    label_ [class_ "editor-label", for_ "editor-meta"] $ locText K.loc_EditorMeta
     textarea_ [ id_ "editor-meta", name_ "meta", class_ "editor-meta", spellcheck_ "false"
               , rows_ (tshow $ max 3 (length (T.lines meta) + 1)) ] $ toHtml ("\n" <> meta)
     jsonScript "meta-vocabulary" (vocabularyJson vocabulary)
-    label_ [class_ "editor-label", for_ "editor-body"] $ toHtml (K.loc_EditorBody loc)
+    label_ [class_ "editor-label", for_ "editor-body"] $ locText K.loc_EditorBody
     textarea_ [id_ "editor-body", name_ "body", class_ "editor-text", rows_ "30"] $ toHtml ("\n" <> body)
-    editorFiles loc files
+    editorFiles files
     case target of
-      NewPage _ (Just place) -> placeFields loc place
+      NewPage _ (Just place) -> placeFields place
       _ -> mempty
     div_ [class_ "editor-actions"] $ do
-      commitMessageField loc ""
-      button_ [type_ "submit", class_ "save"] $ toHtml $ K.loc_Save loc
-      a_ [href_ back, class_ "cancel"] $ toHtml $ K.loc_Cancel loc
+      commitMessageField ""
+      button_ [type_ "submit", class_ "save"] $ locText K.loc_Save
+      a_ [href_ back, class_ "cancel"] $ locText K.loc_Cancel
       case target of
         EditPage e | epCanDelete e ->
-          a_ [href_ (Url.deleteUrl $ K.pageUID $ epPage e), class_ "delete-page"] $ toHtml $ K.loc_DeletePage loc
+          a_ [href_ (Url.deleteUrl $ K.pageUID $ epPage e), class_ "delete-page"] $ locText K.loc_DeletePage
         _ -> mempty
   where
     (isNew, (source, pId), (metaHash, bodyHash), back, action) = case target of
@@ -629,17 +656,18 @@ editorView loc target meta body line vocabulary files =
 -- 'NewPlace'), below its body: empty, INBOX and the title. The folders of
 -- the source are given to app.js (suggestions) in #page-folders; the Auto
 -- button (app.js, /suggest-path) fills the folder with the choice of kiwi.
-placeFields :: K.Locales -> NewPlace -> Html ()
-placeFields loc place =
+placeFields :: NewPlace -> View ()
+placeFields place = do
+  loc <- askLoc
   fieldset_ [class_ "page-place"] $ do
-    legend_ $ toHtml (K.loc_PagePlace loc)
+    legend_ $ locText K.loc_PagePlace
     div_ [class_ "page-folder-line"] $ do
       input_ [ type_ "text", name_ "folder", class_ "page-folder", maxlength_ "400"
              , autocomplete_ "off", spellcheck_ "false"
              , placeholder_ (K.loc_PageFolder loc), title_ (K.loc_PageFolder loc) ]
       when (npAuto place) $
         button_ [type_ "button", class_ "page-folder-auto", title_ (K.loc_PageFolderAutoTitle loc)] $
-          toHtml (K.loc_PageFolderAuto loc)
+          locText K.loc_PageFolderAuto
     input_ [ type_ "text", name_ "name", class_ "page-name", maxlength_ "100"
            , autocomplete_ "off"
            , placeholder_ (K.loc_PageName loc), title_ (K.loc_PageName loc) ]
@@ -650,21 +678,22 @@ placeFields loc place =
 -- the text that its button inserts in the body ('insertFileLink'), then
 -- those sent from this editor, added by app.js. The file field has no name:
 -- the form does not send it.
-editorFiles :: K.Locales -> [(T.Text, FP.FilePath)] -> Html ()
-editorFiles loc files =
+editorFiles :: [(T.Text, FP.FilePath)] -> View ()
+editorFiles files = do
+  loc <- askLoc
   fieldset_ [ class_ "editor-files", hidden_ ""
             , data_ "insert" (K.loc_InsertFile loc), data_ "delete" (K.loc_Delete loc)
             , data_ "error-too-large" (K.loc_FileTooLarge loc)
             , data_ "error-refused" (K.loc_FileRefused loc) ] $ do
-    legend_ $ toHtml $ K.loc_EditorFiles loc
+    legend_ $ locText K.loc_EditorFiles
     ul_ [class_ "editor-files-list"] $ forM_ files $ \(uid, path) ->
       li_ [data_ "uid" uid, data_ "link" (insertFileLink path uid)] $ do
         span_ [class_ "file-name"] $ toHtml $ servedName $ FP.takeFileName path
-        button_ [type_ "button", class_ "insert-file"] $ toHtml $ K.loc_InsertFile loc
+        button_ [type_ "button", class_ "insert-file"] $ locText K.loc_InsertFile
     div_ [class_ "editor-files-send"] $ do
-      button_ [type_ "button", class_ "attach-files"] $ toHtml $ K.loc_AttachFiles loc
+      button_ [type_ "button", class_ "attach-files"] $ locText K.loc_AttachFiles
       input_ [type_ "file", multiple_ "", class_ "file-input", hidden_ ""]
-      span_ [class_ "editor-files-help"] $ toHtml $ K.loc_EditorFilesHelp loc
+      span_ [class_ "editor-files-help"] $ locText K.loc_EditorFilesHelp
 
 -- | What the editor of a header proposes for a key (see 'editorView'): its
 -- values, the rights that can follow a value after a ":" (access), and its
@@ -699,87 +728,91 @@ data DeleteForm = DeleteForm
 -- | Confirmation of the deletion of a page (see 'DeleteForm'): a form that
 -- needs no script, sent to /delete-page
 renderDeletePage :: DeleteForm -> ActM TL.Text
-renderDeletePage df = do
-  loc <- getLocales
-  let p = dfPage df
-      (source, pId) = K.pageUID p
-  renderView (K.loc_Deleting loc <> K.loc_Colon loc <> " " <> K.pageTitle p) NoActions Nothing $
+renderDeletePage df =
+  renderView (frame title) { frActions = NoActions } $
     form_ [class_ "delete-page", method_ "post", action_ "/delete-page"] $ do
+      loc <- askLoc
       h1_ [class_ "page-title"] $ do
         span_ [class_ "editing"] $ toHtml (K.loc_Deleting loc <> K.loc_Colon loc) <> " "
         a_ [href_ (Url.pageUrl p)] $ toHtml (K.pageTitle p)
       forM_ (dfError df) $ \e -> p_ [class_ "delete-error"] $ toHtml e
       forM_ (dfPath df) $ \path -> p_ [class_ "delete-path"] $ code_ $ toHtml $ source <> "/" <> T.pack path
-      p_ [class_ "help"] $ toHtml $ K.loc_DeleteHelp loc
+      p_ [class_ "help"] $ locText K.loc_DeleteHelp
       unless (null $ dfBacklinks df) $ do
-        p_ $ toHtml $ K.loc_DeleteBacklinks loc
+        p_ $ locText K.loc_DeleteBacklinks
         ul_ $ forM_ (dfBacklinks df) $ \b -> li_ $ a_ [href_ (Url.pageUrl b)] $ toHtml (K.pageTitle b)
       unless (null $ dfFiles df) $ do
-        p_ $ toHtml $ K.loc_DeleteFiles loc
+        p_ $ locText K.loc_DeleteFiles
         ul_ $ forM_ (dfFiles df) $ \(_, name) -> li_ $ code_ $ toHtml name
         forM_ (dfFiles df) $ \(u, _) -> input_ [type_ "hidden", name_ "file", value_ u]
         p_ $ label_ $ do
           input_ $ [type_ "checkbox", name_ "delete-files", value_ "yes"] ++
                    [checked_ | dfDeleteFiles df]
-          " " <> toHtml (K.loc_DeleteFilesToo loc)
+          " " <> locText K.loc_DeleteFilesToo
       input_ [type_ "hidden", name_ "source", value_ source]
       input_ [type_ "hidden", name_ "id", value_ pId]
       input_ [type_ "hidden", name_ "hash", value_ (dfHash df)]
       div_ [class_ "editor-actions"] $ do
-        commitMessageField loc (dfMessage df)
-        button_ [type_ "submit", class_ "delete"] $ toHtml $ K.loc_Delete loc
-        a_ [href_ (Url.editUrl $ K.pageUID p), class_ "cancel"] $ toHtml $ K.loc_Cancel loc
-
-browseView :: K.Locales -> K.Context -> Maybe T.Text -> BrowseAll -> Html ()
-browseView loc ctx switch (BrowseAll toggles menu filters listing pages) = div_ [class_ "tags-page"] $ do
-  -- toggling the only source would change nothing, but it is shown with the
-  -- archive switch
-  when (length sourceToggles > 1 || isJust switch) $
-    div_ [class_ "sources-selection"] $ do
-      unless (null sourceToggles) $
-        ul_ [class_ "flex-hz sources-list"] $ mapM_ toggleItem sourceToggles
-      forM_ switch $ \target ->
-        a_ [ href_ target
-           , class_ $ if K.contextArchive ctx then "archive-switch active"
-                      else "archive-switch" ] $
-          toHtml $ K.loc_Archives loc
-  unless (null filters) $
-    div_ [class_ "filters-selection"] $ fieldset (K.loc_FiltersList loc) $
-      ul_ [class_ "flex-hz filters-list"] $ forM_ filters $ \(f, label, target) ->
-        li_ $ a_ [href_ target, title_ (K.loc_RemoveFilter loc)] $ case label of
-          Nothing -> toHtml (fieldName loc f) <> " ×"
-          Just l  -> do
-            unless (f == K.FieldTag) $ toHtml (fieldName loc f <> K.loc_Colon loc) <> " "
-            toHtml l <> " ×"
-  unless (null tags) $
-    div_ [class_ "tags-selection"] $
-      fieldset (K.loc_TagsList loc) $ linksList "tags-list" tags
-  -- the name of a field is a link to the pages having it
-  unless (null customs) $
-    div_ [class_ "custom-meta-selection"] $ forM_ customs $ \(field, fieldLink, keys) ->
-      fieldsetWith (maybe (toHtml field)
-                          (\l -> a_ [href_ l, title_ (K.loc_PagesWithField loc)] $ toHtml field)
-                          fieldLink) $
-        linksList "custom-meta-list" keys
-  unless (null pages) $
-    div_ [class_ "results"] $
-      fieldset ("→ " <> pagesLegend) $ pagesList "pages-list" ctx pages
+        commitMessageField (dfMessage df)
+        button_ [type_ "submit", class_ "delete"] $ locText K.loc_Delete
+        a_ [href_ (Url.editUrl $ K.pageUID p), class_ "cancel"] $ locText K.loc_Cancel
   where
-    pagesLegend = case listing of
-      RecentPages -> K.loc_RecentPages loc
-      AllPages    -> K.loc_PagesList loc
+    p = dfPage df
+    (source, pId) = K.pageUID p
+    title loc = K.loc_Deleting loc <> K.loc_Colon loc <> " " <> K.pageTitle p
+
+browseView :: Maybe T.Text -> BrowseAll -> View ()
+browseView switch (BrowseAll toggles menu filters listing pages) = do
+  loc <- askLoc
+  archive <- asks (K.contextArchive . ctxContext)
+  let pagesLegend = case listing of
+        RecentPages -> K.loc_RecentPages loc
+        AllPages    -> K.loc_PagesList loc
+      toggleItem t
+        | toggleSelected t = li_ [class_ "selected"] $
+            a_ [href_ (toggleTarget t), title_ (K.loc_RemoveFilter loc)] $
+              toHtml (toggleLabel t)
+        | otherwise = li_ $ link (toggleLabel t, toggleTarget t)
+  div_ [class_ "tags-page"] $ do
+    -- toggling the only source would change nothing, but it is shown with the
+    -- archive switch
+    when (length sourceToggles > 1 || isJust switch) $
+      div_ [class_ "sources-selection"] $ do
+        unless (null sourceToggles) $
+          ul_ [class_ "flex-hz sources-list"] $ mapM_ toggleItem sourceToggles
+        forM_ switch $ \target ->
+          a_ [ href_ target
+             , class_ $ if archive then "archive-switch active"
+                        else "archive-switch" ] $
+            locText K.loc_Archives
+    unless (null filters) $
+      div_ [class_ "filters-selection"] $ fieldset (K.loc_FiltersList loc) $
+        ul_ [class_ "flex-hz filters-list"] $ forM_ filters $ \(f, label, target) ->
+          li_ $ a_ [href_ target, title_ (K.loc_RemoveFilter loc)] $ case label of
+            Nothing -> toHtml (fieldName loc f) <> " ×"
+            Just l  -> do
+              unless (f == K.FieldTag) $ toHtml (fieldName loc f <> K.loc_Colon loc) <> " "
+              toHtml l <> " ×"
+    unless (null tags) $
+      div_ [class_ "tags-selection"] $
+        fieldset (K.loc_TagsList loc) $ linksList "tags-list" tags
+    -- the name of a field is a link to the pages having it
+    unless (null customs) $
+      div_ [class_ "custom-meta-selection"] $ forM_ customs $ \(field, fieldLink, keys) ->
+        fieldsetWith (maybe (toHtml field)
+                            (\l -> a_ [href_ l, title_ (K.loc_PagesWithField loc)] $ toHtml field)
+                            fieldLink) $
+          linksList "custom-meta-list" keys
+    unless (null pages) $
+      div_ [class_ "results"] $
+        fieldset ("→ " <> pagesLegend) $ pagesList "pages-list" pages
+  where
     sourceToggles = fromMaybe [] $ lookup K.FieldSource toggles
-    toggleItem :: Toggle -> Html ()
-    toggleItem t
-      | toggleSelected t = li_ [class_ "selected"] $
-          a_ [href_ (toggleTarget t), title_ (K.loc_RemoveFilter loc)] $
-            toHtml (toggleLabel t)
-      | otherwise = li_ $ link (toggleLabel t, toggleTarget t)
     tags = concat [ keys | (K.FieldTag, _, keys) <- menu ]
     customs = [ (n, l, keys) | (K.FieldCustom n, l, keys) <- menu, not (null keys) ]
-    fieldset :: T.Text -> Html () -> Html ()
+    fieldset :: T.Text -> View () -> View ()
     fieldset = fieldsetWith . toHtml
-    fieldsetWith :: Html () -> Html () -> Html ()
+    fieldsetWith :: View () -> View () -> View ()
     fieldsetWith legend content = fieldset_ [class_ "flex"] $ do
       legend_ legend
       content
@@ -788,62 +821,64 @@ browseView loc ctx switch (BrowseAll toggles menu filters listing pages) = div_ 
 -- | The results of the query, with their number (a single result is
 -- displayed directly, see 'Kiwi.Controller.serveSearch'), and a line after
 -- them when other pages match but are not shown
-searchView :: K.Locales -> K.Context -> K.Lang -> T.Text -> [(K.Page, [(T.Text, Bool)])] ->
-              Bool -> Html ()
-searchView loc ctx lang query pages more = div_ [class_ "search-results-page"] $ do
-  contextBar loc (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
-  case pages of
-    [] -> do
-      h1_ $ toHtml $ K.loc_SearchNothing loc
-      searched
-      searchForm loc ctx query True
-    _ -> do
-      h1_ $ toHtml $ T.concat [tshow (length pages), " ", K.loc_SearchResults loc]
-      searched
-      -- one result by line, a single link: the title, then the summary of
-      -- the page and the excerpt, in the lang of the page, with the words of
-      -- the query in bold in the excerpt
-      ul_ [class_ "results"] $ forM_ pages $ \(pg, fragments) ->
-        li_ $ a_ [href_ $ Url.inContext ctx $ Url.pageUrl pg] $ do
-          span_ [class_ "title"] $ toHtml $ K.pageTitle pg
-          forM_ (K.pageSummary pg) $ \s ->
-            p_ [class_ "summary", lang_ (K.langCode $ K.pageLang pg)] $ toHtml s
-          unless (null fragments) $
-            p_ [class_ "excerpt", lang_ (K.langCode $ K.pageLang pg)] $
-              sequence_ $ intersperse " "
-                [ if hit then strong_ (toHtml t) else toHtml t | (t, hit) <- fragments ]
-      when more $ p_ [class_ "search-more"] $ toHtml $ K.loc_SearchMore loc
-  where
-    searched = unless (T.null $ T.strip query) $
-      p_ [class_ "search-query"] $ do
-        toHtml $ T.concat [ K.loc_SearchQuery loc, " [", K.langName lang, "]"
-                          , K.loc_Colon loc, " " ]
-        strong_ $ toHtml query
+searchView :: K.Lang -> T.Text -> [(K.Page, [(T.Text, Bool)])] -> Bool -> View ()
+searchView lang query pages more = do
+  loc <- askLoc
+  ctx <- asks ctxContext
+  let searched = unless (T.null $ T.strip query) $
+        p_ [class_ "search-query"] $ do
+          toHtml $ T.concat [ K.loc_SearchQuery loc, " [", K.langName lang, "]"
+                            , K.loc_Colon loc, " " ]
+          strong_ $ toHtml query
+  div_ [class_ "search-results-page"] $ do
+    contextBar (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
+    case pages of
+      [] -> do
+        h1_ $ locText K.loc_SearchNothing
+        searched
+        searchForm query True
+      _ -> do
+        h1_ $ toHtml $ T.concat [tshow (length pages), " ", K.loc_SearchResults loc]
+        searched
+        -- one result by line, a single link: the title, then the summary of
+        -- the page and the excerpt, in the lang of the page, with the words of
+        -- the query in bold in the excerpt
+        ul_ [class_ "results"] $ forM_ pages $ \(pg, fragments) ->
+          li_ $ a_ [href_ $ Url.inContext ctx $ Url.pageUrl pg] $ do
+            span_ [class_ "title"] $ toHtml $ K.pageTitle pg
+            forM_ (K.pageSummary pg) $ \s ->
+              p_ [class_ "summary", lang_ (K.langCode $ K.pageLang pg)] $ toHtml s
+            unless (null fragments) $
+              p_ [class_ "excerpt", lang_ (K.langCode $ K.pageLang pg)] $
+                sequence_ $ intersperse " "
+                  [ if hit then strong_ (toHtml t) else toHtml t | (t, hit) <- fragments ]
+        when more $ p_ [class_ "search-more"] $ locText K.loc_SearchMore
 
 
 -- | The pages with the uid, the files with the uid, then the pages linking
 -- it, each one with its source, in the style of the search results
-uidSearchView :: K.Locales -> K.Context -> T.Text -> [K.Page] -> [(T.Text, FilePath)] ->
-                 [K.Page] -> Html ()
-uidSearchView loc ctx uid pages files linking = div_ [class_ "search-results-page"] $ do
-  contextBar loc (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
-  h1_ $ toHtml $ "uid:" <> uid
-  unless (null pages) $ do
-    h2_ $ toHtml $ K.loc_UidPage loc
-    results (map pageResult pages)
-  unless (null files) $ do
-    h2_ $ toHtml $ K.loc_UidFile loc
-    -- in a new tab, as the links of the pages to the files that are not images
-    results [ (T.pack name, T.concat ["/file/", Url.urlEncodeText s, "/", Url.urlEncodeText uid]
-              , s, [target_ "_blank"])
-            | (s, name) <- files ]
-  h2_ $ toHtml $ K.loc_UidLinking loc
-  if null linking
-    then p_ $ toHtml $ K.loc_UidNothing loc
-    else results (map pageResult linking)
+uidSearchView :: T.Text -> [K.Page] -> [(T.Text, FilePath)] -> [K.Page] -> View ()
+uidSearchView uid pages files linking = do
+  ctx <- asks ctxContext
+  let pageResult p = (K.pageTitle p, Url.inContext ctx $ Url.pageUrl p, fst $ K.pageUID p, summaryTitle p)
+  div_ [class_ "search-results-page"] $ do
+    contextBar (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
+    h1_ $ toHtml $ "uid:" <> uid
+    unless (null pages) $ do
+      h2_ $ locText K.loc_UidPage
+      results (map pageResult pages)
+    unless (null files) $ do
+      h2_ $ locText K.loc_UidFile
+      -- in a new tab, as the links of the pages to the files that are not images
+      results [ (T.pack name, T.concat ["/file/", Url.urlEncodeText s, "/", Url.urlEncodeText uid]
+                , s, [target_ "_blank"])
+              | (s, name) <- files ]
+    h2_ $ locText K.loc_UidLinking
+    if null linking
+      then p_ $ locText K.loc_UidNothing
+      else results (map pageResult linking)
   where
-    pageResult p = (K.pageTitle p, Url.inContext ctx $ Url.pageUrl p, fst $ K.pageUID p, summaryTitle p)
-    results :: [(T.Text, T.Text, T.Text, [Attributes])] -> Html ()
+    results :: [(T.Text, T.Text, T.Text, [Attributes])] -> View ()
     results items = ul_ [class_ "results"] $ forM_ items $ \(label, url, source, attrs) ->
       li_ $ a_ ([href_ url] <> attrs) $ do
         span_ [class_ "title"] $ toHtml label
@@ -853,97 +888,102 @@ uidSearchView loc ctx uid pages files linking = div_ [class_ "search-results-pag
 -- | Bar of the navigation context, at the top of a page or of search results:
 -- the sources, as selected on the browse page but without link, the archive
 -- mode, and some content (the tags of a page)
-contextBar :: K.Locales -> [T.Text] -> Html () -> Bool -> Html ()
-contextBar loc sources content archive = div_ [class_ "sources-selection"] $ do
+contextBar :: [T.Text] -> View () -> Bool -> View ()
+contextBar sources content archive = div_ [class_ "sources-selection"] $ do
   unless (null sources) $
     ul_ [class_ "flex-hz sources-list"] $
       forM_ sources $ li_ [class_ "selected"] . span_ . toHtml
-  when archive $
+  when archive $ do
+    loc <- askLoc
     span_ [class_ "archive-flag"] $ toHtml $ "[" <> K.loc_Archives loc <> "]"
   content
 
 
 -- | The pages with broken links, each one with the ids of its broken links,
 -- in a section by source
-doctorView :: K.Locales -> K.Context -> [(T.Text, [(FilePath, T.Text)])] ->
-              [(T.Text, [(K.Page, [T.Text])])] -> [(T.Text, [(FilePath, T.Text)])] -> Html ()
-doctorView loc ctx errors broken unlinked = div_ [class_ "doctor-page"] $ do
-  h1_ [class_ "page-title"] $ toHtml $ K.loc_Doctor loc
-  -- the files that are not loaded (path in the pages folder, and reason),
-  -- in a section by source: nothing at all without error
-  unless (null errors) $ do
-    h2_ $ toHtml $ K.loc_LoadErrors loc
-    forM_ errors $ \(source, files) -> section_ $ do
-      h3_ $ toHtml source
-      ul_ [class_ "load-errors"] $ forM_ files $ \(path, reason) -> li_ $ do
-        span_ [class_ "file"] $ toHtml path
-        ul_ $ li_ $ toHtml reason
-  h2_ $ toHtml $ K.loc_BrokenLinks loc
-  if null broken
-    then p_ $ toHtml $ K.loc_NoBrokenLink loc
-    else forM_ broken $ \(source, pages) -> section_ $ do
-      h3_ $ toHtml source
-      ul_ [class_ "broken-links"] $ forM_ pages $ \(pg, targets) -> li_ $ do
-        pageAnchor ctx pg $ toHtml $ K.pageTitle pg
-        ul_ $ forM_ targets $ li_ . toHtml
-  -- the files that no page links (path from the top of the source), each
-  -- one with a button copying a link to it: nothing at all without such a file
-  unless (null unlinked) $ do
-    h2_ $ toHtml $ K.loc_UnlinkedFiles loc
-    forM_ unlinked $ \(source, files) -> section_ $ do
-      h3_ $ toHtml source
-      ul_ [class_ "unlinked-files"] $ forM_ files $ \(path, uid) -> li_ $ do
-        span_ [class_ "file"] $ toHtml path
-        copyButton (K.loc_CopyFileLink loc) (cmFileLink path uid)
+doctorView :: [(T.Text, [(FilePath, T.Text)])] -> [(T.Text, [(K.Page, [T.Text])])] ->
+              [(T.Text, [(FilePath, T.Text)])] -> View ()
+doctorView errors broken unlinked = do
+  loc <- askLoc
+  div_ [class_ "doctor-page"] $ do
+    h1_ [class_ "page-title"] $ locText K.loc_Doctor
+    -- the files that are not loaded (path in the pages folder, and reason),
+    -- in a section by source: nothing at all without error
+    unless (null errors) $ do
+      h2_ $ locText K.loc_LoadErrors
+      forM_ errors $ \(source, files) -> section_ $ do
+        h3_ $ toHtml source
+        ul_ [class_ "load-errors"] $ forM_ files $ \(path, reason) -> li_ $ do
+          span_ [class_ "file"] $ toHtml path
+          ul_ $ li_ $ toHtml reason
+    h2_ $ locText K.loc_BrokenLinks
+    if null broken
+      then p_ $ locText K.loc_NoBrokenLink
+      else forM_ broken $ \(source, pages) -> section_ $ do
+        h3_ $ toHtml source
+        ul_ [class_ "broken-links"] $ forM_ pages $ \(pg, targets) -> li_ $ do
+          pageAnchor pg $ toHtml $ K.pageTitle pg
+          ul_ $ forM_ targets $ li_ . toHtml
+    -- the files that no page links (path from the top of the source), each
+    -- one with a button copying a link to it: nothing at all without such a file
+    unless (null unlinked) $ do
+      h2_ $ locText K.loc_UnlinkedFiles
+      forM_ unlinked $ \(source, files) -> section_ $ do
+        h3_ $ toHtml source
+        ul_ [class_ "unlinked-files"] $ forM_ files $ \(path, uid) -> li_ $ do
+          span_ [class_ "file"] $ toHtml path
+          copyButton (K.loc_CopyFileLink loc) (cmFileLink path uid)
 
 -- | One section by source, one frame by field, one key by line, the sub-keys
 -- in a nested list
-metadataView :: K.Locales -> Bool -> [(T.Text, [(K.MetaField, Maybe T.Text, Maybe T.Text, Forest MetaEntry)])] ->
-                Html ()
-metadataView loc admin sources = div_ [class_ "metadata-page"] $ do
-  h1_ [class_ "page-title"] $ toHtml $ K.loc_Metadata loc
-  when admin $ p_ [class_ "metadata-editor-link"] $
-    a_ [href_ "/metadata-editor"] $ toHtml $ K.loc_OpenMetadataEditor loc
-  forM_ sources $ \(source, fields) -> section_ $ do
-    h2_ $ toHtml source
-    -- the name of a custom field is a link to the pages having it, its
-    -- description as title
-    forM_ fields $ \(field, fieldLink, descriptionM, entries) ->
-      fieldset_ [class_ "flex", class_ (fieldClass field)] $ do
-        legend_ (maybe [] (\d -> [title_ d]) descriptionM) $ case fieldLink of
-          Nothing -> toHtml $ fieldName loc field
-          Just l  -> a_ [href_ l, class_ "key", title_ (K.loc_PagesWithField loc)] $
-                       toHtml $ fieldName loc field
-        ul_ [class_ "meta-list"] $ mapM_ entryTree entries
+metadataView :: Bool -> [(T.Text, [(K.MetaField, Maybe T.Text, Maybe T.Text, Forest MetaEntry)])] ->
+                View ()
+metadataView admin sources = do
+  loc <- askLoc
+  let entryTree (Node e children) = li_ $ do
+        div_ [class_ "meta-entry"] $ do
+          a_ [href_ (metaLink e), class_ "key"] $ toHtml $ metaLabel e
+          span_ [class_ "count"] $ toHtml $ "(" <> tshow (metaCount e) <> ")"
+          copyTextButton (K.loc_Copy loc) (metaCopy e)
+        unless (null children) $ ul_ $ mapM_ entryTree children
+  div_ [class_ "metadata-page"] $ do
+    h1_ [class_ "page-title"] $ locText K.loc_Metadata
+    when admin $ p_ [class_ "metadata-editor-link"] $
+      a_ [href_ "/metadata-editor"] $ locText K.loc_OpenMetadataEditor
+    forM_ sources $ \(source, fields) -> section_ $ do
+      h2_ $ toHtml source
+      -- the name of a custom field is a link to the pages having it, its
+      -- description as title
+      forM_ fields $ \(field, fieldLink, descriptionM, entries) ->
+        fieldset_ [class_ "flex", class_ (fieldClass field)] $ do
+          legend_ (maybe [] (\d -> [title_ d]) descriptionM) $ case fieldLink of
+            Nothing -> toHtml $ fieldName loc field
+            Just l  -> a_ [href_ l, class_ "key", title_ (K.loc_PagesWithField loc)] $
+                         toHtml $ fieldName loc field
+          ul_ [class_ "meta-list"] $ mapM_ entryTree entries
   where
-    entryTree :: Tree MetaEntry -> Html ()
-    entryTree (Node e children) = li_ $ do
-      div_ [class_ "meta-entry"] $ do
-        a_ [href_ (metaLink e), class_ "key"] $ toHtml $ metaLabel e
-        span_ [class_ "count"] $ toHtml $ "(" <> tshow (metaCount e) <> ")"
-        copyTextButton (K.loc_Copy loc) (metaCopy e)
-      unless (null children) $ ul_ $ mapM_ entryTree children
     fieldClass K.FieldTag    = "tags-meta"
     fieldClass K.FieldLang   = "internal-meta"
     fieldClass K.FieldAccess = "internal-meta"
     fieldClass _             = "other-meta"
 
 
-loginView :: K.Locales -> Bool -> Html ()
-loginView loc failed =
+loginView :: Bool -> View ()
+loginView failed = do
+  loc <- askLoc
   form_ [action_ "/login", method_ "post", class_ "login"] $ do
-    when failed $ p_ [class_ "login-error"] $ toHtml $ K.loc_LoginFailed loc
+    when failed $ p_ [class_ "login-error"] $ locText K.loc_LoginFailed
     input_ [ name_ "username", type_ "text", placeholder_ (K.loc_Username loc)
            , autofocus_, required_ "" ]
     input_ [ name_ "password", type_ "password", placeholder_ (K.loc_Password loc)
            , required_ "" ]
-    button_ [type_ "submit"] $ toHtml $ K.loc_Login loc
+    button_ [type_ "submit"] $ locText K.loc_Login
 
 
 -- * Helpers
 
 -- | Horizontal list of links, nothing at all when there is no link
-linksList :: T.Text -> [(T.Text, T.Text)] -> Html ()
+linksList :: Monad m => T.Text -> [(T.Text, T.Text)] -> HtmlT m ()
 linksList cls links = unless (null links) $
   ul_ [class_ "flex-hz", class_ cls] $ mapM_ (li_ . link) links
 
@@ -957,41 +997,43 @@ fieldName loc f = case f of
   _               -> tshow f
 
 -- | Link from (label, target)
-link :: (T.Text, T.Text) -> Html ()
+link :: Monad m => (T.Text, T.Text) -> HtmlT m ()
 link (label, target) = a_ [href_ target] $ toHtml label
 
 -- | List of links to pages, in the navigation context, with their summary as
 -- title
-pagesList :: T.Text -> K.Context -> [K.Page] -> Html ()
-pagesList cls ctx pages = unless (null pages) $
+pagesList :: T.Text -> [K.Page] -> View ()
+pagesList cls pages = unless (null pages) $
   ul_ [class_ "flex-hz", class_ cls] $ forM_ pages $ \pg ->
-    li_ $ pageAnchor ctx pg $ toHtml $ K.pageTitle pg
+    li_ $ pageAnchor pg $ toHtml $ K.pageTitle pg
 
 -- | The summary of a page as title of its links, if any
 summaryTitle :: K.Page -> [Attributes]
 summaryTitle = maybe [] (\s -> [title_ s]) . K.pageSummary
 
 -- | Link to a page, in the navigation context, with its summary as title
-pageAnchor :: K.Context -> K.Page -> Html () -> Html ()
-pageAnchor ctx pg = a_ ([href_ $ Url.inContext ctx $ Url.pageUrl pg] ++ summaryTitle pg)
+pageAnchor :: K.Page -> View () -> View ()
+pageAnchor pg content = do
+  ctx <- asks ctxContext
+  a_ ([href_ $ Url.inContext ctx $ Url.pageUrl pg] ++ summaryTitle pg) content
 
 -- | Button handled by app.js
-iconButton :: T.Text -> T.Text -> [Attributes] -> T.Text -> Html ()
+iconButton :: Monad m => T.Text -> T.Text -> [Attributes] -> T.Text -> HtmlT m ()
 iconButton cls label attrs name =
   button_ ([type_ "button", class_ ("icon " <> cls), title_ label] <> attrs) $
     icon name
 
 -- | Button copying the text to the clipboard, handled by app.js
-copyButton :: T.Text -> T.Text -> Html ()
+copyButton :: Monad m => T.Text -> T.Text -> HtmlT m ()
 copyButton label txt = iconButton "copy" label [data_ "copy" txt] "copy-link"
 
 -- | Copy button with a text glyph instead of the link icon, for a text that is
 -- not a link
-copyTextButton :: T.Text -> T.Text -> Html ()
+copyTextButton :: Monad m => T.Text -> T.Text -> HtmlT m ()
 copyTextButton label txt =
   button_ [type_ "button", class_ "icon copy", title_ label, data_ "copy" txt] $
     span_ [class_ "glyph"] "\x29C9"
 
 -- | Image of an icon link or button, described by the title of its parent
-icon :: T.Text -> Html ()
+icon :: Monad m => T.Text -> HtmlT m ()
 icon name = img_ [src_ ("/static/images/" <> name <> ".svg"), alt_ ""]
