@@ -36,6 +36,7 @@ module Kiwi.Types
   , SourceMode(..)
   , CustomMetaType(..)
   , parseCustomMetaType
+  , customMetaTypeName
   , DocIndexKey(..)
   , FieldKey(..)
     -- * Search engine
@@ -65,6 +66,7 @@ module Kiwi.Types
 import           Control.Concurrent.MVar (MVar)
 import           Control.Concurrent.QSem (QSem)
 import           Control.Monad.IO.Unlift (MonadUnliftIO)
+import           Control.DeepSeq (NFData)
 import           Control.Monad.Reader
 import qualified Data.ByteString as BS
 import           Data.IORef
@@ -76,6 +78,7 @@ import           Data.SearchEngine
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Time as Time
+import           GHC.Generics (Generic)
 import qualified System.FilePath as FP
 import qualified Text.Pandoc.Definition as PD
 import           Text.Read (readMaybe)
@@ -212,7 +215,7 @@ data Keywords =
 -- | A keyword of a page: its term (stem, compared between the pages, see
 -- "Kiwi.Related"), and the word written for it in the page (shown)
 data Keyword = Keyword { keywordStem :: !T.Text, keywordWord :: !T.Text }
-  deriving (Eq, Show)
+  deriving (Generic, Eq, Show)
 
 
 data MetaField = FieldSource
@@ -248,13 +251,13 @@ data MetaData =
            -- values that can not be read (see 'Kiwi.Meta.invalidMetaValues')
            , metaOther :: M.Map T.Text [T.Text]
            }
-  deriving (Eq, Show)
+  deriving (Generic, Eq, Show)
 
 
 -- | Right of a group on a page: read, write (content and metadata, except
 -- those of 'Kiwi.Meta.adminKeys'), admin (everything)
 data AccessLevel = AccessRead | AccessWrite | AccessAdmin
-  deriving (Eq, Ord, Show, Enum, Bounded)
+  deriving (Generic, Eq, Ord, Show, Enum, Bounded)
 
 -- | Groups that can read a page, with their right (see 'Kiwi.Meta.parseAccess')
 type Access = [(T.Text, AccessLevel)]
@@ -291,7 +294,7 @@ data Page =
        -- related pages (see "Kiwi.Related")
        , pageRelatedNorm :: !Double
        }
-  deriving (Show)
+  deriving (Generic, Show)
 
 
 -- | Name of a source: the name of its folder, at the top of the content
@@ -324,7 +327,7 @@ data CustomMetaData =
   CustomMetaData { cmdName :: T.Text
                  , cmdKeys :: [DocIndexKey]
                  }
-  deriving (Eq, Show)
+  deriving (Generic, Eq, Show)
 
 
 data CustomMetaConfig = 
@@ -367,8 +370,15 @@ data CustomMetaType = CmtText | CmtInt | CmtDate | CmtBool
 
 -- | Type of a custom metadata in the config: text, int, date or bool
 parseCustomMetaType :: T.Text -> Either String CustomMetaType
-parseCustomMetaType = parseChoice "metadata type"
-  [("text", CmtText), ("int", CmtInt), ("date", CmtDate), ("bool", CmtBool)]
+parseCustomMetaType = parseChoice "metadata type" customMetaTypes
+
+-- | Name of a type of custom metadata, as in the config
+customMetaTypeName :: CustomMetaType -> T.Text
+customMetaTypeName t = maybe "" fst $ L.find ((== t) . snd) customMetaTypes
+
+-- | The types of custom metadata, by name
+customMetaTypes :: [(T.Text, CustomMetaType)]
+customMetaTypes = [("text", CmtText), ("int", CmtInt), ("date", CmtDate), ("bool", CmtBool)]
 
 
 data DocIndexKey = KeyText T.Text
@@ -378,7 +388,7 @@ data DocIndexKey = KeyText T.Text
                  | KeyLang Lang
                  | KeyPairText (T.Text, T.Text)
   -- Read is not derived any more: Lang has no Read instance
-  deriving (Eq, Ord, Show)
+  deriving (Generic, Eq, Ord, Show)
 
 
 class Ord k => FieldKey k where
@@ -455,13 +465,13 @@ data Lang
     | Spanish
     | Swedish
     | Turkish
-    deriving (Show, Eq, Ord, Enum, Bounded)
+    deriving (Generic, Show, Eq, Ord, Enum, Bounded)
 
 -- | Lang of a page, as set in the metadata: fixed, or detected from the
 -- content, with a fallback when the detection fails ("auto/english")
 data LangSetting = LangFixed Lang
                  | LangAuto Lang
-  deriving (Show, Eq)
+  deriving (Generic, Show, Eq)
 
 -- | Lang of the pages when the config does not give one
 defaultLangSetting :: LangSetting
@@ -680,3 +690,15 @@ parseChoice what choices t =
     v = T.strip t
     err = concat [ "invalid ", what, " \"", T.unpack v, "\", allowed values: "
                  , T.unpack $ T.intercalate ", " $ map fst choices ]
+
+
+-- The values that the load of the pages evaluates whole (see
+-- 'Kiwi.Pandoc.pageFromText')
+instance NFData Page
+instance NFData Keyword
+instance NFData MetaData
+instance NFData AccessLevel
+instance NFData CustomMetaData
+instance NFData DocIndexKey
+instance NFData Lang
+instance NFData LangSetting

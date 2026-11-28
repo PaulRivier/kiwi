@@ -58,6 +58,7 @@ library
     , config-ini
     , containers
     , crypton
+    , deepseq
     , directory
     , file-embed
     , filepath

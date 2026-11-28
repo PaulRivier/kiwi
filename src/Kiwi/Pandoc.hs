@@ -12,6 +12,8 @@ module Kiwi.Pandoc
 
 import           Control.Applicative ((<|>))
 import           Control.Exception (IOException, evaluate, try)
+import           Control.DeepSeq (NFData, ($!!))
+import           GHC.Generics (Generic)
 import           Control.Monad (mfilter, void)
 import           Data.Bifunctor (first)
 import qualified Commonmark as Cm
@@ -314,6 +316,10 @@ data Loaded = Loaded { loadedPage :: !Page
                      , loadedUnknownKeys :: ![T.Text]
                      , loadedInvalidValues :: ![(T.Text, T.Text)]
                      }
+  deriving (Generic)
+
+-- | Evaluated whole by 'pageFromText'
+instance NFData Loaded
 
 loadPageIO :: FP.FilePath -> SourceName -> MetaData -> [CustomMetaConfig] -> Maybe SourceConfig ->
               IO (Either String Loaded)
@@ -335,7 +341,7 @@ loadPageIO fullPath source md cmc scM = do
 -- source (see 'loadPage'), as 'loadPageIO' reads it; the page of a new page
 -- before it is written too (see 'Kiwi.Write.createPage'). Evaluated to its
 -- result (Left or Right), the page and the issues of its header are
--- evaluated.
+-- evaluated whole (see 'NFData').
 pageFromText :: FP.FilePath -> Time.UTCTime -> T.Text -> SourceName -> MetaData -> [CustomMetaConfig] ->
                 Maybe SourceConfig -> Either String Loaded
 pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (sourceMeta scM md) cmc of
@@ -345,25 +351,16 @@ pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (
                      pId = fromMaybe "" $ metaUid header
                      -- the defaults of the config have every field
                      title = fromMaybe "" $ metaTitle meta
-                     !content = pageContent $ pandocDoc p
-                     links = pandocPageLinks p
-                     !_ = length links
-                     files = pandocFiles p
-                     !_ = length files
-                     headings = docHeadings (pandocDoc p)
-                     !_ = sum (map T.length headings)
-                     unknown = unknownMetaKeys cmc meta
-                     invalid = invalidMetaValues cmc meta
-                     !_ = length unknown + length invalid
-                     !page = Page { pageUID = (source, pId)
+                     content = pageContent $ pandocDoc p
+                     page = Page { pageUID = (source, pId)
                                   , pageAbsoluteFSPath = fullPath
                                   , pageMTime = mt
                                   , pageBody = pandocBody p
                                   , pageContentSize = T.length (pandocBody p)
                                   , pageContentLines = length (T.lines $ pandocBody p)
-                                  , pageFiles = files
+                                  , pageFiles = pandocFiles p
                                   , pagePlainText = content
-                                  , pageHeadings = headings
+                                  , pageHeadings = docHeadings (pandocDoc p)
                                   , pageTitle = title
                                   , pageSummary = mfilter (not . T.null) $ metaSummary header
                                   , pageTags = map normalizeTag $ fromMaybe [] $ metaTags meta
@@ -372,14 +369,14 @@ pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (
                                   , pageLang = resolveLang
                                                  (fromMaybe defaultLangSetting $ metaLang meta)
                                                  title content
-                                  , pageLinks = links
+                                  , pageLinks = pandocPageLinks p
                                   , pageArchive = fromMaybe False $ metaArchive meta
                                   , pageCustomMeta = metaCustom meta
                                   , pagePreviousUids = fromMaybe [] $ metaPreviousUids header
                                   , pageKeywords = []
                                   , pageRelatedNorm = 0
                                   }
-        in Right $ Loaded page header unknown invalid
+        in Right $!! Loaded page header (unknownMetaKeys cmc meta) (invalidMetaValues cmc meta)
 
 
 -- | Plain text of the headings of a document, all levels, in their order.

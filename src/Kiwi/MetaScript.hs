@@ -42,7 +42,7 @@ import           Text.Megaparsec
 import           Text.Megaparsec.Char (char, hspace, hspace1, string)
 
 import           Kiwi.Meta (clearMeta, emptyMeta, invalidMetaValues, keepOnlyMeta, kiwiKeys,
-                            mergeMeta, parseHeader, writeHeader, writeTags)
+                            mergeMeta, parseHeader, writeHeader, writeTags, builtinKeys)
 import           Kiwi.Tags (segmentsToTag, splitMeta, splitTags, tagToSegments)
 import           Kiwi.Types
 import           Kiwi.Utils (escapeChars)
@@ -249,7 +249,7 @@ applyCommand cmc c header
         setItems kind (nubBy eq [ if eq x a then b else x | x <- current kind ])
       (kind@(List eq), Delete a) -> setItems kind (filter (not . eq a) (current kind))
       (List _, RenameTo new)
-        | new `elem` kiwiKeys || new `elem` ["title", "summary", "lang", "archive", "tags", "access"] ->
+        | new `elem` builtinKeys ->
             Left $ "a field can not be renamed to " ++ T.unpack new
         | otherwise -> case fieldText field header of
             Nothing -> Right header

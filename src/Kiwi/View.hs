@@ -1,6 +1,8 @@
 module Kiwi.View
   ( renderPage
+  , PageView (..)
   , renderBrowseAll
+  , BrowseAll (..)
   , Toggle (..)
   , BrowseMenu
   , BrowseFilters
@@ -103,15 +105,25 @@ renderView title actions tocDoc content = do
   return $ renderText $ layout ctx title actions tocDoc content
 
 
--- | A page, its document and the pages linking to it. The links of the
--- document to the pages that do not exist (according to the predicate) are
--- marked as broken.
-renderPage :: PageLookup -> K.Page -> Bool -> PD.Pandoc -> [K.Page] -> [K.Page] -> [T.Text] -> ActM TL.Text
-renderPage findPage p canWrite doc backlinks related keywords = do
+-- | What the view of a page shows
+data PageView = PageView
+  { pvPage :: K.Page
+  , pvCanWrite :: Bool         -- ^ the user can write it
+  , pvDoc :: PD.Pandoc         -- ^ its content
+  , pvLookup :: PageLookup     -- ^ the pages that the user can read: the links
+                               -- of the document to the others are broken
+  , pvBacklinks :: [K.Page]    -- ^ the pages linking to it
+  , pvRelated :: [K.Page]      -- ^ its related pages, backlinks left out
+  , pvKeywords :: [T.Text]     -- ^ its keywords, the best first
+  }
+
+-- | A page, its document and the pages linking to it (see 'PageView')
+renderPage :: PageView -> ActM TL.Text
+renderPage pv = do
   loc <- getLocales
   ctx <- askContext
-  renderView (K.pageTitle p) (PageActions p canWrite) (Just doc)
-             (pageView loc ctx findPage p canWrite doc backlinks related keywords)
+  renderView (K.pageTitle $ pvPage pv) (PageActions (pvPage pv) (pvCanWrite pv)) (Just $ pvDoc pv)
+             (pageView loc ctx pv)
 
 -- | Editor of a page: its header and its body, each one with its hash, and
 -- the line of the body where the editor starts (from 1); with a field for
@@ -119,7 +131,7 @@ renderPage findPage p canWrite doc backlinks related keywords = do
 renderEditor :: K.Page -> Bool -> (T.Text, T.Text) -> (T.Text, T.Text) -> Int ->
                 [VocabularyEntry] -> [(T.Text, FP.FilePath)] -> ActM TL.Text
 renderEditor p canDelete (meta, metaHash) (body, bodyHash) line =
-  editorLayout (EditPage p metaHash bodyHash canDelete) meta body line
+  editorLayout (EditPage $ EditedPage p metaHash bodyHash canDelete) meta body line
 
 -- | Form of a new page in this source, with this header and an empty body
 -- (see 'renderEditor')
@@ -132,7 +144,7 @@ editorLayout target meta body line vocabulary files = do
   vctx <- getViewCtx
   let loc = ctxLocales vctx
       title = case target of
-        EditPage p _ _ _ -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle p
+        EditPage e -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle (epPage e)
         NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
   return $ renderText $
     layout vctx { ctxEditor = True } title NoActions Nothing $
@@ -185,15 +197,23 @@ data PagesListing = RecentPages  -- ^ only the latest modified ones
                   | AllPages     -- ^ all the pages matching the request
   deriving (Eq, Show)
 
+-- | Contents of the browse page (see 'Kiwi.Controller.serveBrowseAll'),
+-- except the link to switch between the archives and the other pages
+data BrowseAll = BrowseAll
+  { baToggles  :: BrowseToggles  -- ^ keys of union fields
+  , baNextStep :: BrowseMenu     -- ^ links narrowing the request
+  , baActive   :: BrowseFilters  -- ^ keys of the request, with links removing them
+  , baListing  :: PagesListing
+  , baPages    :: [K.Page]
+  }
+
 -- | The browse page, with a link to switch between the archives and the
 -- other pages, if any
-renderBrowseAll :: BrowseToggles -> Maybe T.Text -> BrowseMenu -> BrowseFilters ->
-                   PagesListing -> [K.Page] -> ActM TL.Text
-renderBrowseAll toggles switch menu filters listing pages = do
+renderBrowseAll :: Maybe T.Text -> BrowseAll -> ActM TL.Text
+renderBrowseAll switch ba = do
   loc <- getLocales
   ctx <- askContext
-  renderView (K.loc_Tags loc) ReloadAction Nothing $
-    browseView loc ctx toggles switch menu filters listing pages
+  renderView (K.loc_Tags loc) ReloadAction Nothing $ browseView loc ctx switch ba
 
 -- | Results of the query, also in the search field, with the lang it was
 -- processed in: the pages, each one with an excerpt of its content (see
@@ -480,9 +500,8 @@ tocList hs = unless (null hs) $ ul_ $ go hs
 
 -- | A page. With the write right, its document has the URL of its editor,
 -- to edit it from one of its blocks (see 'Kiwi.HtmlWriter.lineKey').
-pageView :: K.Locales -> K.Context -> PageLookup -> K.Page -> Bool -> PD.Pandoc ->
-            [K.Page] -> [K.Page] -> [T.Text] -> Html ()
-pageView loc ctx findPage p canWrite doc backlinks related keywords = div_ [class_ "page-view"] $ do
+pageView :: K.Locales -> K.Context -> PageView -> Html ()
+pageView loc ctx (PageView p canWrite doc findPage backlinks related keywords) = div_ [class_ "page-view"] $ do
   contextBar loc [fst $ K.pageUID p]
     (linksList "tags-list" [ (prettyTag t, browseLink K.FieldTag (K.KeyText t))
                            | t <- K.pageTags p ])
@@ -535,8 +554,16 @@ pageView loc ctx findPage p canWrite doc backlinks related keywords = div_ [clas
 
 -- | What the editor writes: a page (with the hashes of its header and its
 -- body, and whether the user can delete it), or a new page of a source
-data EditTarget = EditPage K.Page T.Text T.Text Bool
-                | NewPage T.Text (Maybe NewPlace)  -- ^ the choice of its file, for an admin
+data EditTarget = EditPage EditedPage
+                | NewPage K.SourceName (Maybe NewPlace)  -- ^ the choice of its file, for an admin
+
+-- | A page in the editor
+data EditedPage = EditedPage
+  { epPage :: K.Page
+  , epMetaHash :: T.Text  -- ^ hash of its header, as read
+  , epBodyHash :: T.Text  -- ^ hash of its body, as read
+  , epCanDelete :: Bool   -- ^ the user can delete it (admin right)
+  }
 
 -- | The choice of the file of a new page, for an admin (see 'placeFields'):
 -- the folders of the source that hold pages (from its top, parents
@@ -563,9 +590,9 @@ editorView loc target meta body line vocabulary files =
          [ data_ ("button-" <> name) label | (name, label) <- K.loc_EditorButtons loc ] ++
          actionAlerts loc) $ do
     h1_ [class_ "page-title"] $ case target of
-      EditPage p _ _ _ -> do
+      EditPage e -> do
         span_ [class_ "editing"] $ toHtml (K.loc_Editing loc <> K.loc_Colon loc) <> " "
-        toHtml (K.pageTitle p)
+        toHtml (K.pageTitle $ epPage e)
       NewPage _ _ -> do
         span_ [class_ "editing"] $ toHtml (K.loc_NewPageIn loc) <> " "
         toHtml source
@@ -589,12 +616,12 @@ editorView loc target meta body line vocabulary files =
       button_ [type_ "submit", class_ "save"] $ toHtml $ K.loc_Save loc
       a_ [href_ back, class_ "cancel"] $ toHtml $ K.loc_Cancel loc
       case target of
-        EditPage p _ _ True ->
-          a_ [href_ (Url.deleteUrl $ K.pageUID p), class_ "delete-page"] $ toHtml $ K.loc_DeletePage loc
+        EditPage e | epCanDelete e ->
+          a_ [href_ (Url.deleteUrl $ K.pageUID $ epPage e), class_ "delete-page"] $ toHtml $ K.loc_DeletePage loc
         _ -> mempty
   where
     (isNew, (source, pId), (metaHash, bodyHash), back, action) = case target of
-      EditPage p mh bh _ -> (False, K.pageUID p, (mh, bh), Url.pageUrl p, "/save-page")
+      EditPage e -> (False, K.pageUID (epPage e), (epMetaHash e, epBodyHash e), Url.pageUrl (epPage e), "/save-page")
       NewPage s _ -> (True, (s, ""), ("", ""), "/", "/create-page")
     formClass = if isNew then "page-editor new-page" else "page-editor"
 
@@ -703,9 +730,8 @@ renderDeletePage df = do
         button_ [type_ "submit", class_ "delete"] $ toHtml $ K.loc_Delete loc
         a_ [href_ (Url.editUrl $ K.pageUID p), class_ "cancel"] $ toHtml $ K.loc_Cancel loc
 
-browseView :: K.Locales -> K.Context -> BrowseToggles -> Maybe T.Text -> BrowseMenu ->
-              BrowseFilters -> PagesListing -> [K.Page] -> Html ()
-browseView loc ctx toggles switch menu filters listing pages = div_ [class_ "tags-page"] $ do
+browseView :: K.Locales -> K.Context -> Maybe T.Text -> BrowseAll -> Html ()
+browseView loc ctx switch (BrowseAll toggles menu filters listing pages) = div_ [class_ "tags-page"] $ do
   -- toggling the only source would change nothing, but it is shown with the
   -- archive switch
   when (length sourceToggles > 1 || isJust switch) $

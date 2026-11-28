@@ -45,15 +45,15 @@ viewSpec = do
   it "sets the lang of the page on its title and document" $ do
     let p = (page "Titre") { pageLang = French }
         html = TL.toStrict $ renderText $
-               V.pageView (Loc.locales UI_English) noContext (const $ Just Nothing) p False
-                          (PD.Pandoc mempty []) [] [] []
+               V.pageView (Loc.locales UI_English) noContext
+                          (V.PageView p False (PD.Pandoc mempty []) (const $ Just Nothing) [] [] [])
     html `shouldSatisfy` T.isInfixOf "<h1 class=\"page-title\" lang=\"fr\">Titre</h1>"
     html `shouldSatisfy` T.isInfixOf "<div class=\"document\" lang=\"fr\">"
 
   it "shows the summary of the page in the frame of its metadata, none without it" $ do
     let render p = TL.toStrict $ renderText $
-          V.pageView (Loc.locales UI_English) noContext (const $ Just Nothing) p False
-                     (PD.Pandoc mempty []) [] [] []
+          V.pageView (Loc.locales UI_English) noContext
+                     (V.PageView p False (PD.Pandoc mempty []) (const $ Just Nothing) [] [] [])
         withSummary = (page "Titre") { pageLang = French, pageSummary = Just "À propos <de> p" }
     render withSummary `shouldSatisfy` T.isInfixOf
       "<fieldset class=\"flex page-meta\"><p class=\"page-summary\" lang=\"fr\">À propos &lt;de&gt; p</p></fieldset>"
@@ -61,8 +61,8 @@ viewSpec = do
 
   it "shows the backlinks, marked, then the related pages, in one list" $ do
     let render backlinks related = TL.toStrict $ renderText $
-          V.pageView (Loc.locales UI_French) noContext (const $ Just Nothing)
-                     (page "Titre") False (PD.Pandoc mempty []) backlinks related []
+          V.pageView (Loc.locales UI_French) noContext
+                     (V.PageView (page "Titre") False (PD.Pandoc mempty []) (const $ Just Nothing) backlinks related [])
     render [page "Lien"] [page "Proche"] `shouldSatisfy` T.isInfixOf
       "<fieldset class=\"flex related\"><legend>Pages connexes</legend>\
       \<ul class=\"flex-hz pages-list related\">\
@@ -75,9 +75,8 @@ viewSpec = do
 
   it "shows the keywords of the page after the related pages, each one a search in the lang of the page" $ do
     let render kws = TL.toStrict $ renderText $
-          V.pageView (Loc.locales UI_French) noContext (const $ Just Nothing)
-                     ((page "Titre") { pageLang = French }) False (PD.Pandoc mempty [])
-                     [page "Autre"] [] kws
+          V.pageView (Loc.locales UI_French) noContext
+                     (V.PageView ((page "Titre") { pageLang = French }) False (PD.Pandoc mempty []) (const $ Just Nothing) [page "Autre"] [] kws)
     render ["Menthe", "glace"] `shouldSatisfy` T.isInfixOf
       "<fieldset class=\"flex keywords\"><legend>Mots-clés</legend>\
       \<ul class=\"flex-hz keywords\" lang=\"fr\">\

@@ -14,6 +14,7 @@ module Kiwi.Keywords
   , maxKeywords      -- exported for tests
   ) where
 
+import           Control.DeepSeq (force)
 import           Data.Char (isDigit)
 import           Data.FileEmbed (embedFileRelative)
 import           Data.List (sortOn)
@@ -96,9 +97,8 @@ addDocs d tables docs0 = foldl' add docs0 tables
 -- | The keywords of a page, given the number of pages and the number of
 -- pages of each term, as written in the page, evaluated
 keywordsOf :: Int -> M.Map T.Text Int -> Terms -> [Keyword]
-keywordsOf n docs (weights, forms) = forced
+keywordsOf n docs (weights, forms) = force
   [ Keyword (T.copy t) (T.copy w) | t <- bestTerms n docs weights, Just w <- [M.lookup t forms] ]
-  where forced ks = foldr seq () ks `seq` ks
 
 -- | The terms of a page with their weight, and the word written for each
 -- (see 'pageTerms')

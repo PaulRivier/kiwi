@@ -27,6 +27,7 @@ module Kiwi.Write
   , filesFolder
   , addFile
   , deleteFile
+  , ScriptMode (..)
   , ScriptRun (..)
   , runMetaScript
   , metaScriptResult
@@ -469,86 +470,30 @@ changeFiles ss f = atomicModifyIORef' (pagesDB ss) $ \db ->
 -- reloaded, under the lock of the reloads. When only checked, the script
 -- runs on the pages that the user can read, and the result tells those that
 -- the user could not change (to prepare a script that an admin applies).
-runMetaScript :: ServerState -> Login -> Maybe T.Text -> Bool -> [MS.Command] ->
+runMetaScript :: ServerState -> Login -> Maybe T.Text -> ScriptMode -> [MS.Command] ->
                  IO (Either Edit.SaveFailure ScriptRun)
-runMetaScript ss login messageM check cmds = underLock ss $ \db -> do
-  let loginM = Just login
-      cmc = customMetaConfig db
-      readable = RDI.query (pagesIndex db) (Auth.readableAnyArchiveQuery loginM)
-      byUid = M.fromList [ (pageUID p, p) | p <- readable ]
-      canWrite p = Auth.pageAccessLevel db loginM p >= Just AccessWrite
-      writable = filter canWrite readable
-      -- the pages of the "pages" lines: those that the account can change,
-      -- or, when checked, those that it can read
-      pool = if check then readable else writable
-      sources = U.nubSort $ map (fst . pageUID) readable
-      user = loginUser login
-      ref = T.unpack . Url.pageRefText
-      lineAt n = "line " ++ show n ++ ": "
-      at c = lineAt (MS.commandLine c) ++ T.unpack (MS.commandText c) ++ ": "
-      -- the pages of a "pages" line
-      resolve ps = fmap (M.fromList . concat) $ forM (MS.pagesTargets ps) $ \t -> case t of
-        MS.AllSources
-          | null pool -> Left $ Edit.SaveForbidden $ lineAt n ++ "the account can change no page"
-          | otherwise -> Right [ (pageUID p, p) | p <- pool ]
-        MS.WholeSource s
-          | s `notElem` sources -> Left $ Edit.SaveInvalid $ concat
-              [ lineAt n, "no source ", T.unpack s, "; sources: "
-              , T.unpack (T.intercalate ", " sources) ]
-          | otherwise -> case [ (pageUID p, p) | p <- pool, fst (pageUID p) == s ] of
-              [] -> Left $ Edit.SaveForbidden $ lineAt n ++ "the account can change no page of " ++ T.unpack s
-              found -> Right found
-        MS.OnePage s u -> case M.lookup (s, u) byUid of
-          Nothing -> Left $ Edit.SaveInvalid $ lineAt n ++ "no page " ++ ref (s, u)
-          Just p | check || canWrite p -> Right [((s, u), p)]
-                 | otherwise -> Left $ Edit.SaveForbidden $
-                     lineAt n ++ "the account can not change " ++ ref (s, u)
-        where n = MS.pagesLine ps
-  selections <- liftEither $ fmap M.fromList $
-    forM (L.nubBy (\a b -> MS.pagesLine a == MS.pagesLine b) $ map MS.commandPages cmds) $ \ps ->
-      (,) (MS.pagesLine ps) <$> resolve ps
-  let selected = M.unions (M.elems selections)
-  files <- fmap M.fromList $ forM (M.elems selected) $ \p -> do
+runMetaScript ss login messageM mode cmds = underLock ss $ \db -> do
+  let cmc = customMetaConfig db
+      check = mode == CheckOnly
+      canWrite p = Auth.pageAccessLevel db (Just login) p >= Just AccessWrite
+  selections <- liftEither $ scriptPages db login mode cmds
+  files <- fmap M.fromList $ forM (M.elems $ M.unions $ M.elems selections) $ \p -> do
     (_, text) <- withExceptT Edit.SaveFailed $ ExceptT $ readPageFile (pageAbsoluteFSPath p)
     (header, content) <- liftEither $ first (\e -> Edit.SaveFailed $ concat
                            [pageAbsoluteFSPath p, ": ", e]) $ splitPage cmc text
     return (pageUID p, (p, header, content))
-  let -- the tags of these sources close to a tag that no page has
-      closeTags ss' t = take 5 $ nubOrd
-        [ Tags.prettyTag x | s <- ss'
-        , KeyText x <- RDI.getFieldKeys (RDI.narrow (pagesIndex db) (U.qOnly FieldSource s)) FieldTag
-        , let l = T.toLower (last' $ Tags.tagToSegments t)
-        , not (T.null l), l `T.isInfixOf` T.toLower x ]
-      last' xs = if null xs then "" else last xs
-      step (headers, done, admins) c = do
-        let ps = MS.commandPages c
-            sel = M.findWithDefault M.empty (MS.pagesLine ps) selections
-        results <- forM (M.keys sel) $ \k -> case M.lookup k headers of
-          Nothing -> Right (k, Nothing)
-          Just h -> (,) k <$> first (\e -> at c ++ ref k ++ ": " ++ e) (MS.applyCommand cmc c h)
-        let changed = [ (k, h') | (k, Just h') <- results ]
-            hint ts = if null ts then "" else "; tags close to it: " ++ T.unpack (T.intercalate ", " ts)
-            selSources = nubOrd $ map fst (M.keys sel)
-        when (MS.hasWildcard ps && null changed) $ Left $ at c ++ "it changes no page" ++
-          case (MS.commandField c, MS.commandOp c) of
-            ("tags", MS.Move a _) -> hint (closeTags selSources a)
-            ("tags", MS.Delete a) -> hint (closeTags selSources a)
-            _ -> ""
-        return ( M.union (M.fromList changed) headers
-               , (c, [ p | (k, _) <- changed, Just p <- [M.lookup k sel] ]) : done
-               , [ k | MS.commandField c == "access", (k, _) <- changed ] ++ admins )
   (final, done, admins) <- liftEither $ first Edit.SaveInvalid $
-    foldM step (M.map (\(_, h, _) -> h) files, [], []) cmds
+    applyScript db selections (M.map (\(_, h, _) -> h) files) cmds
   let changed = [ (p, writePage cmc h content)
                 | (k, (p, original, content)) <- M.toList files
                 , Just h <- [M.lookup k final]
                 , writeHeader cmc h /= writeHeader cmc original ]
-      refused = [ ref (pageUID p) | (p, _) <- changed, pageUID p `elem` admins
-                , Auth.pageAccessLevel db loginM p < Just AccessAdmin ]
+      refused = [ pageUID p | (p, _) <- changed, pageUID p `elem` admins
+                , Auth.pageAccessLevel db (Just login) p < Just AccessAdmin ]
   unless (check || null refused) $ throwError $ Edit.SaveForbidden $
-    "the account can not change the access of these pages: " ++ L.intercalate ", " refused
+    "the account can not change the access of these pages: " ++ L.intercalate ", " (map scriptRef refused)
   forM_ changed $ \(p, text) ->
-    liftEither $ first (\e -> Edit.SaveInvalid $ ref (pageUID p) ++ ": " ++ e) $
+    liftEither $ first (\e -> Edit.SaveInvalid $ scriptRef (pageUID p) ++ ": " ++ e) $
       checkPageText (contentDir ss) db (pageAbsoluteFSPath p) text
   unless (check || null changed) $ do
     let changedSources = T.intercalate ", " $ U.nubSort $ map (fst . pageUID . fst) changed
@@ -562,13 +507,91 @@ runMetaScript ss login messageM check cmds = underLock ss $ \db -> do
     forM_ changed $ \(p, text) ->
       io $ Edit.writePageFile (pageAbsoluteFSPath p) text
     liftIO $ do
-      logger ss L.Info $ T.concat [ "metadata of ", count, " changed by ", user, " in ", changedSources ]
+      logger ss L.Info $ T.concat [ "metadata of ", count, " changed by ", loginUser login, " in ", changedSources ]
       forM_ bySource $ \(source, ps) -> commitAs ss login source message ps
       DB.reloadPages ss
   return ScriptRun { runChanged = length changed
                    , runCommands = reverse done
-                   , runReadOnly = nubOrd $ [ pageUID p | (p, _) <- changed, not (canWrite p) ]
-                                           ++ [ pageUID p | (p, _) <- changed, ref (pageUID p) `elem` refused ] }
+                   , runReadOnly = nubOrd $ [ pageUID p | (p, _) <- changed, not (canWrite p) ] ++ refused }
+
+-- | Whether a metadata script is only checked, or applied
+data ScriptMode = CheckOnly | Apply
+  deriving (Eq, Show)
+
+-- | A page in the errors of a script: SOURCE/UID
+scriptRef :: PageUID -> String
+scriptRef = T.unpack . Url.pageRefText
+
+-- | The pages of each "pages" line of a script (by its line), among those
+-- that the account can write (can read, when only checked), archives
+-- included, or why a line can not be read (see 'runMetaScript')
+scriptPages :: PagesDB -> Login -> ScriptMode -> [MS.Command] ->
+               Either Edit.SaveFailure (M.Map Int (M.Map PageUID Page))
+scriptPages db login mode cmds = fmap M.fromList $
+  forM (L.nubBy (\a b -> MS.pagesLine a == MS.pagesLine b) $ map MS.commandPages cmds) $ \ps ->
+    (,) (MS.pagesLine ps) <$> resolve ps
+  where
+    readable = RDI.query (pagesIndex db) (Auth.readableAnyArchiveQuery (Just login))
+    byUid = M.fromList [ (pageUID p, p) | p <- readable ]
+    canWrite p = Auth.pageAccessLevel db (Just login) p >= Just AccessWrite
+    -- the pages that the account can change, or, when checked, those that
+    -- it can read
+    pool = if mode == CheckOnly then readable else filter canWrite readable
+    sources = U.nubSort $ map (fst . pageUID) readable
+    resolve ps = fmap (M.fromList . concat) $ forM (MS.pagesTargets ps) $ \t -> case t of
+      MS.AllSources
+        | null pool -> Left $ Edit.SaveForbidden $ lineAt n ++ "the account can change no page"
+        | otherwise -> Right [ (pageUID p, p) | p <- pool ]
+      MS.WholeSource s
+        | s `notElem` sources -> Left $ Edit.SaveInvalid $ concat
+            [ lineAt n, "no source ", T.unpack s, "; sources: "
+            , T.unpack (T.intercalate ", " sources) ]
+        | otherwise -> case [ (pageUID p, p) | p <- pool, fst (pageUID p) == s ] of
+            [] -> Left $ Edit.SaveForbidden $ lineAt n ++ "the account can change no page of " ++ T.unpack s
+            found -> Right found
+      MS.OnePage s u -> case M.lookup (s, u) byUid of
+        Nothing -> Left $ Edit.SaveInvalid $ lineAt n ++ "no page " ++ scriptRef (s, u)
+        Just p | mode == CheckOnly || canWrite p -> Right [((s, u), p)]
+               | otherwise -> Left $ Edit.SaveForbidden $
+                   lineAt n ++ "the account can not change " ++ scriptRef (s, u)
+      where n = MS.pagesLine ps
+    lineAt n = "line " ++ show n ++ ": "
+
+-- | The commands of a script applied in their order to the headers of the
+-- pages of their "pages" line (see 'scriptPages'): the headers changed, the
+-- pages changed by each command (the last command first), and the pages
+-- whose access a command changed; or why a command can not apply (a command
+-- on "*" or SOURCE/* that changes no page is an error)
+applyScript :: PagesDB -> M.Map Int (M.Map PageUID Page) -> M.Map PageUID MetaData -> [MS.Command] ->
+               Either String (M.Map PageUID MetaData, [(MS.Command, [Page])], [PageUID])
+applyScript db selections headers0 = foldM step (headers0, [], [])
+  where
+    cmc = customMetaConfig db
+    at c = "line " ++ show (MS.commandLine c) ++ ": " ++ T.unpack (MS.commandText c) ++ ": "
+    step (headers, done, admins) c = do
+      let ps = MS.commandPages c
+          sel = M.findWithDefault M.empty (MS.pagesLine ps) selections
+      results <- forM (M.keys sel) $ \k -> case M.lookup k headers of
+        Nothing -> Right (k, Nothing)
+        Just h -> (,) k <$> first (\e -> at c ++ scriptRef k ++ ": " ++ e) (MS.applyCommand cmc c h)
+      let changed = [ (k, h') | (k, Just h') <- results ]
+          hint ts = if null ts then "" else "; tags close to it: " ++ T.unpack (T.intercalate ", " ts)
+          selSources = nubOrd $ map fst (M.keys sel)
+      when (MS.hasWildcard ps && null changed) $ Left $ at c ++ "it changes no page" ++
+        case (MS.commandField c, MS.commandOp c) of
+          ("tags", MS.Move a _) -> hint (closeTags selSources a)
+          ("tags", MS.Delete a) -> hint (closeTags selSources a)
+          _ -> ""
+      return ( M.union (M.fromList changed) headers
+             , (c, [ p | (k, _) <- changed, Just p <- [M.lookup k sel] ]) : done
+             , [ k | MS.commandField c == "access", (k, _) <- changed ] ++ admins )
+    -- the tags of these sources close to a tag that no page has
+    closeTags ss' t = take 5 $ nubOrd
+      [ Tags.prettyTag x | s <- ss'
+      , KeyText x <- RDI.getFieldKeys (RDI.narrow (pagesIndex db) (U.qOnly FieldSource s)) FieldTag
+      , let l = T.toLower (lastSegment $ Tags.tagToSegments t)
+      , not (T.null l), l `T.isInfixOf` T.toLower x ]
+    lastSegment segs = if null segs then "" else last segs
 
 -- | What a metadata script changed, or would change when checked
 data ScriptRun = ScriptRun
@@ -583,8 +606,8 @@ data ScriptRun = ScriptRun
 -- checked: the number of pages changed, then the number of pages changed by
 -- each command, with these pages when checked (at most 20 by command), those
 -- that the account can not change marked "(read only)"
-metaScriptResult :: Bool -> ScriptRun -> [T.Text]
-metaScriptResult check r =
+metaScriptResult :: ScriptMode -> ScriptRun -> [T.Text]
+metaScriptResult mode r =
   (if check then T.concat ["check only, nothing written: ", pages (runChanged r), " would change"]
    else pages (runChanged r) <> " changed") :
   [ T.concat [ tshow (length ro), " of them read only for this account: an account that can \
@@ -595,6 +618,7 @@ metaScriptResult check r =
            : (if check then listed ps else [])
          | (c, ps) <- runCommands r ]
   where
+    check = mode == CheckOnly
     pages n = U.countText n "page"
     listed ps = [ T.concat [ "  ", Url.pageRefText (pageUID p), " ", pageTitle p
                            , if pageUID p `elem` runReadOnly r then " (read only)" else "" ]

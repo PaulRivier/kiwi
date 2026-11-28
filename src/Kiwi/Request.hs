@@ -9,6 +9,8 @@ module Kiwi.Request
   , ifAdmin
   , withAccount
     -- * Pages
+  , restrictDB
+  , getDBs
   , getRestrictedDB
   , hasArchives
   , findPage
@@ -122,18 +124,27 @@ withAccount run = askLogin >>= maybe serveForbidden run
 
 -- | The pages the user can read, archived or not according to the context
 getRestrictedDB :: ActM K.PagesDB
-getRestrictedDB = do
+getRestrictedDB = snd <$> getDBs
+
+-- | The pages that the user can read, archived or not (see
+-- 'Auth.readableQuery'): a view of the pages, nothing is copied
+restrictDB :: Maybe K.Login -> Bool -> K.PagesDB -> K.PagesDB
+restrictDB loginM archive db =
+  db { K.pagesIndex = RDI.narrow (K.pagesIndex db) (Auth.readableQuery loginM archive) }
+
+-- | The pages of one read (see 'getDB'): all of them, and those that the
+-- user can read, archived or not according to the context (see
+-- 'restrictDB'). Two reads could see two loads.
+getDBs :: ActM (K.PagesDB, K.PagesDB)
+getDBs = do
   db <- getDB
   loginM <- askLogin
   archive <- K.contextArchive <$> askContext
-  return db { K.pagesIndex = RDI.narrow (K.pagesIndex db) (Auth.readableQuery loginM archive) }
+  return (db, restrictDB loginM archive db)
 
 -- | Whether the user can read archived pages
-hasArchives :: ActM Bool
-hasArchives = do
-  db <- getDB
-  loginM <- askLogin
-  return $ not $ S.null $ RDI.queryIdSet (K.pagesIndex db) (Auth.readableQuery loginM True)
+hasArchives :: Maybe K.Login -> K.PagesDB -> Bool
+hasArchives loginM db = not $ S.null $ RDI.queryIdSet (K.pagesIndex db) (Auth.readableQuery loginM True)
 
 -- | The page of this uid among these pages, if any
 findPage :: K.PagesDB -> K.PageUID -> Maybe K.Page

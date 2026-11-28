@@ -5,7 +5,8 @@ import qualified Data.Set as S
 import           Test.Hspec
 
 import qualified Kiwi.Browse as Browse
-import           Kiwi.Controller (BrowseAll (..), metaIndex)
+import           Kiwi.Controller (metaIndex)
+import           Kiwi.View (BrowseAll (..))
 import           Kiwi.Types
 import qualified Kiwi.View as V
 import           TestUtils

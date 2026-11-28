@@ -8,6 +8,7 @@ module Kiwi.Meta
   , mergeMeta
   , clearMeta
   , metaKeys
+  , builtinKeys
   , keepOnlyMeta
   , sourceMeta
   , adminKeys
@@ -37,7 +38,7 @@ import           Data.Char (isAlphaNum, isSpace)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import           Data.Ord (Down (..))
-import           Data.Maybe (fromMaybe, isJust, mapMaybe)
+import           Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Text as T
 
 import           Kiwi.Tags (splitMeta, splitTags, tagToSegments)
@@ -83,14 +84,15 @@ mergeMeta a b =
 clearMeta :: [T.Text] -> MetaData -> MetaData
 clearMeta keys = filterMeta (`notElem` keys)
 
--- | Keys of the fields of the metadata, valid or not
+-- | The keys of the built-in fields of a header (see 'MetaData')
+builtinKeys :: [T.Text]
+builtinKeys = ["uid", "previous-uids", "title", "summary", "tags", "access", "lang", "archive"]
+
+-- | Keys of the fields of the metadata, valid or not: the built-in keys whose
+-- field is set, the custom fields, the other keys
 metaKeys :: MetaData -> [T.Text]
 metaKeys m = nubSort $
-  [ k | (k, True) <- [ ("uid", isJust $ metaUid m)
-                     , ("previous-uids", isJust $ metaPreviousUids m)
-                     , ("title", isJust $ metaTitle m), ("summary", isJust $ metaSummary m)
-                     , ("tags", isJust $ metaTags m), ("access", isJust $ metaAccess m)
-                     , ("lang", isJust $ metaLang m), ("archive", isJust $ metaArchive m) ] ]
+  filter (\k -> keepOnlyMeta [k] m /= emptyMeta) builtinKeys
   ++ map cmdName (metaCustom m) ++ M.keys (metaOther m)
 
 -- | The metadata with the fields of these keys only (see 'clearMeta')
@@ -234,9 +236,7 @@ fromFields cmc fields =
 
 -- | Keys of the header that kiwi reads: built-in, and custom metadata
 knownKeys :: [CustomMetaConfig] -> [T.Text]
-knownKeys cmc = [ "uid", "previous-uids", "title", "summary", "tags", "access", "lang"
-                , "archive" ]
-                ++ map cmcName cmc
+knownKeys cmc = builtinKeys ++ map cmcName cmc
 
 
 -- | Keys of a header that kiwi does not use: neither built-in nor declared

@@ -81,39 +81,21 @@ warmUpSearchEngine se = void $ forkIO $ void $ evaluate $ SE.invariant se
 --
 -- The other files of the sources get a uid (see 'resolveFiles'), and are
 -- listed in 'sourceFiles'.
+--
+-- The links to missing pages are not logged: the /doctor page lists them
+-- (an issue of the content, not of the server).
 updatePagesDB :: L.Logger -> FP.FilePath -> PagesDB -> IO PagesDB
 updatePagesDB logger' contentDir' db = do
     sources <- filter (not . isDotFile) <$> D.listDirectory contentDir'
     -- the pages are anywhere in the folder of their source, except in the
     -- hidden folders (".git"…) and those starting with '_'
     sourceDirs <- filterM D.doesDirectoryExist $ map (FP.combine contentDir') sources
-    modes <- fmap M.fromList $ forM sourceDirs $ \dir -> do
-      let source = T.pack (FP.takeFileName dir)
-          configured = maybe False scReadOnly $ sourceConfig (sourcesConfig db) source
-      repo <- if configured then return False else Git.isRepositoryRoot dir
-      unless (configured || repo) $ logger' L.Warn $ T.concat
-        [ "source ", source, ": its folder is not the top of a git repository, read-only" ]
-      return (source, if repo then WriteAllowed else ReadOnly)
+    modes <- sourceModes logger' (sourcesConfig db) sourceDirs
     let writable source = M.lookup source modes == Just WriteAllowed
-    fsPathsRaw <- concat <$> mapM (\d -> traverseDir d readName) sourceDirs
-    -- the conflict copies of syncthing are not pages: they would take the
-    -- uid of their page, or get a new one
-    let conflictCopy = Files.isConflictCopy . T.pack . FP.takeFileName
-        isPage p = isValidMdFilename (FP.takeFileName p) && not (conflictCopy p)
-        (fsPaths, ignoredPaths) = partition isPage fsPathsRaw
-    -- the other files (images…) are not pages
-    let isPageExt p = FP.takeExtension p `elem` [".md", ".markdown"]
-    forM_ (filter isPageExt ignoredPaths) $ \p -> logger' L.Debug $ T.pack $ concat $
-      if conflictCopy p then [ "file ignored, ", p, ": conflict copy of syncthing" ]
-      else [ "file ignored, ", p, ": a page file name starts with a letter or a digit"
-           , ", and ends with .md or .markdown" ]
-    let (servable, excluded) =
-          partition (Files.servablePath . map T.pack . FP.splitDirectories . snd . sourcePath)
-                    (filter (not . isPageExt) ignoredPaths)
-    forM_ excluded $ \p -> logger' L.Debug $ T.pack $ concat
-      [ "file ignored, ", p, ": temporary or backup file (see the README)" ]
-    (files, fileErrors) <- resolveFiles logger' writable contentDir' (sourceFiles db)
-                                                 (map sourcePath servable)
+    (fsPaths, servable, ignored) <- sortPaths contentDir' . concat <$>
+                                      mapM (\d -> traverseDir d readName) sourceDirs
+    forM_ ignored $ \(p, why) -> logger' L.Debug $ T.pack $ concat [ "file ignored, ", p, ": ", why ]
+    (files, fileErrors) <- resolveFiles logger' writable contentDir' (sourceFiles db) servable
     fsPathsAndMTime <- mapM addMTime fsPaths
     let toReload = [ p | (p, mt) <- fsPathsAndMTime, isModified p mt ]
         keptPaths = S.difference (S.fromList fsPaths) (S.fromList toReload)
@@ -147,8 +129,6 @@ updatePagesDB logger' contentDir' db = do
         errors = [ loadError p (T.pack e) | (p, e) <- failed ]
                  ++ [ loadError p (T.pack $ "unable to write the uid of the page: " ++ e)
                     | (p, Left e) <- M.toList written ]
-    -- the links to missing pages are listed on the /doctor page, not logged:
-    -- they are an issue of the content, not of the server
         newEngine = insertDocs inserted searchEngineClean
     -- the keywords of the pages read again, or of every page from time to
     -- time, as they depend on the other pages; given to these pages in the
@@ -205,13 +185,9 @@ updatePagesDB logger' contentDir' db = do
       return ( [ l | (_, Right l) <- results ]
              , [ (p, e) | (p, Left e) <- results ] )
 
-    -- source of a file, and its path in the folder of the source
-    sourcePath path =
-      let source = sourceOfPath contentDir' path
-      in (source, FP.makeRelative (sourceDir contentDir' source) path)
     -- the files and folders that are not read: hidden, or starting with '_'
     readName name = not (isDotFile name) && take 1 name /= "_"
-    loadError path msg = let (source, rel) = sourcePath path in (source, rel, msg)
+    loadError path msg = let (source, rel) = pathInSource contentDir' path in (source, rel, msg)
 
     -- file may have been removed since directory listing : no mtime, it
     -- will then be reported by loadPage
@@ -226,6 +202,49 @@ updatePagesDB logger' contentDir' db = do
           cmc = customMetaConfig db
           sc = sourceConfig (sourcesConfig db) source
       in loadPageIO fullPath source md cmc sc
+
+
+-- | The source of a file of the content folder (its absolute path), and its
+-- path from the top of the source
+pathInSource :: FP.FilePath -> FP.FilePath -> (SourceName, FP.FilePath)
+pathInSource contentDir' path =
+  let source = sourceOfPath contentDir' path
+  in (source, FP.makeRelative (sourceDir contentDir' source) path)
+
+-- | The mode of each source (folders of the content folder, given): read-only
+-- when its config says so, or when its folder is not the top of a git
+-- repository (logged)
+sourceModes :: L.Logger -> [SourceConfig] -> [FP.FilePath] -> IO (M.Map SourceName SourceMode)
+sourceModes logger' configs dirs = fmap M.fromList $ forM dirs $ \dir -> do
+  let source = T.pack (FP.takeFileName dir)
+      configured = maybe False scReadOnly $ sourceConfig configs source
+  repo <- if configured then return False else Git.isRepositoryRoot dir
+  unless (configured || repo) $ logger' L.Warn $ T.concat
+    [ "source ", source, ": its folder is not the top of a git repository, read-only" ]
+  return (source, if repo then WriteAllowed else ReadOnly)
+
+-- | The files of the sources (absolute paths) sorted out: the pages, the
+-- files that kiwi serves (see 'Files.servablePath'), with their source and
+-- their path from the top of their source, and the files ignored, with the
+-- reason
+sortPaths :: FP.FilePath -> [FP.FilePath] -> ([FP.FilePath], [(SourceName, FP.FilePath)], [(FP.FilePath, String)])
+sortPaths contentDir' paths = (pages, servable, map whyNotPage badPages ++ [ (p, temporary) | p <- excluded ])
+  where
+    -- the conflict copies of syncthing are not pages: they would take the
+    -- uid of their page, or get a new one
+    conflictCopy = Files.isConflictCopy . T.pack . FP.takeFileName
+    isPage p = isValidMdFilename (FP.takeFileName p) && not (conflictCopy p)
+    (pages, others) = partition isPage paths
+    isPageExt p = FP.takeExtension p `elem` [".md", ".markdown"]
+    -- the other files (images…) are not pages
+    (badPages, files) = partition isPageExt others
+    (servableFiles, excluded) =
+      partition (Files.servablePath . map T.pack . FP.splitDirectories . snd . pathInSource contentDir') files
+    servable = map (pathInSource contentDir') servableFiles
+    whyNotPage p
+      | conflictCopy p = (p, "conflict copy of syncthing")
+      | otherwise = (p, "a page file name starts with a letter or a digit, and ends with .md or .markdown")
+    temporary = "temporary or backup file (see the README)"
 
 
 -- | The loaded pages (in this order), each one with a uid unique in its

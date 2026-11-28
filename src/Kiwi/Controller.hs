@@ -26,7 +26,6 @@ module Kiwi.Controller
   , logUserIn
   , logUserOut
   , serveFile
-  , BrowseAll (..)    -- exported for tests
   , metaIndex         -- exported for tests
   ) where
 
@@ -88,18 +87,24 @@ import qualified Utils.DocIndex.Restricted as RDI
 servePage :: K.PageUID -> ActM ()
 servePage pgId = do
   db <- getRestrictedDB
+  loginM <- askLogin
   case findPage db pgId of
     Just p -> do
       -- the page was parsed when loaded, so this should not fail
       doc <- orRenderError (K.pageAbsoluteFSPath p) $ pageDoc (K.sourceFiles db) p
-      level <- accessLevel p
+      let level = Auth.pageAccessLevel db loginM p
       let backLinkPages = RDI.query (K.pagesIndex db) (U.qOnly K.FieldLink (K.pageUID p))
           -- links to the pages the user can not read are shown as broken
           findLinked = fmap K.pageSummary . findPage db
       related <- relatedOf db
-      r <- V.renderPage findLinked p (level >= Just K.AccessWrite) doc
-                        backLinkPages (related (S.fromList $ map K.pageUID backLinkPages) p)
-                        (map K.keywordWord $ K.pageKeywords p)
+      r <- V.renderPage V.PageView
+             { V.pvPage = p
+             , V.pvCanWrite = level >= Just K.AccessWrite
+             , V.pvDoc = doc
+             , V.pvLookup = findLinked
+             , V.pvBacklinks = backLinkPages
+             , V.pvRelated = related (S.fromList $ map K.pageUID backLinkPages) p
+             , V.pvKeywords = map K.keywordWord $ K.pageKeywords p }
       htmlETag db r
     Nothing -> serveNotFound
 
@@ -119,7 +124,7 @@ orRenderError path (Left e) = do
 -- writes (see 'K.SourceMode'), as the others can not be changed.
 serveDoctor :: ActM ()
 serveDoctor = do
-  db <- getRestrictedDB
+  (full, db) <- getDBs
   let brokenPages = U.groupMap [ (K.pageUID pg, snd uid) | (pg, uid) <- brokenLinks $ K.pagesIndex db ]
       -- page by page, in the order of the file paths, so source by source
       -- the sources where kiwi writes only: the others can not be changed
@@ -141,12 +146,11 @@ serveDoctor = do
   admin <- Auth.isAdmin
   -- the files that no page links, for admins only (the others can not know
   -- the pages that they can not read), archives included: they are not served
-  unlinked <- if not admin then return [] else do
-    full <- getDB
-    let linked = S.fromList [ (fst $ K.pageUID pg, f)
-                            | pg <- RDI.documentsList $ K.pagesIndex full, f <- K.pageFiles pg ]
-    return $ M.toList $ U.groupMap
-      [ (s, (p, u)) | ((s, u), p) <- M.toList $ K.sourceFiles full, writable s, S.notMember (s, u) linked ]
+  let unlinked = if not admin then [] else
+        let linked = S.fromList [ (fst $ K.pageUID pg, f)
+                                | pg <- RDI.documentsList $ K.pagesIndex full, f <- K.pageFiles pg ]
+        in M.toList $ U.groupMap
+             [ (s, (p, u)) | ((s, u), p) <- M.toList $ K.sourceFiles full, writable s, S.notMember (s, u) linked ]
   r <- V.renderDoctor (if admin then sortOn (textOrder . fst) errors else [])
                       (sortOn (textOrder . fst) bySource)
                       (sortOn (textOrder . fst) [ (s, sort ps) | (s, ps) <- unlinked ])
@@ -195,15 +199,15 @@ serveMetaScript :: ActM ()
 serveMetaScript = ifAdmin $ do
   script <- U.lfOnly <$> formParam "script"
   action <- formParam "action"
-  let check = action /= ("apply" :: T.Text)
+  let mode = if action == ("apply" :: T.Text) then Write.Apply else Write.CheckOnly
   withEditRequest script $ withAccount $ \login -> do
     ss <- askState
     result <- case MS.parseScript script of
       Left err -> return $ Left (T.pack err)
       Right [] -> return $ Left "the script has no command"
       Right cmds -> do
-        r <- liftIO $ Write.runMetaScript ss login Nothing check cmds
-        return $ either (Left . Edit.saveFailureText) (Right . Write.metaScriptResult check) r
+        r <- liftIO $ Write.runMetaScript ss login Nothing mode cmds
+        return $ either (Left . Edit.saveFailureText) (Right . Write.metaScriptResult mode) r
     editorPage script (Just result)
 
 -- | The page of the metadata editor, with its script and result
@@ -237,19 +241,17 @@ metadataPage db = do
         Just $ fromMaybe n $ K.customConfig (K.customMetaConfig db) n >>= K.cmcDescription
       description _ = Nothing
       entry s sub f k = V.MetaEntry
-        { V.metaLabel = keyLabel f k
-        , V.metaCopy  = keyCopy f k
+        { V.metaLabel = segmentLabel f k
+        , V.metaCopy  = keyText f k
         , V.metaLink  = Browse.browseUrl ctx $ Browse.addToReq (Browse.sourcesReq $ S.singleton s) (f, k)
         , V.metaCount = S.size $ RDI.lookupIndex sub f k }
   V.renderMetadata admin (map section sources)
   where
     -- a sub-tag shows its last segment, below its parent
-    keyLabel K.FieldTag (K.KeyText t) = case reverse (Tags.tagToSegments t) of
+    segmentLabel K.FieldTag (K.KeyText t) = case reverse (Tags.tagToSegments t) of
       seg : _ -> seg
       []      -> t
-    keyLabel _ k = K.showValue k
-    keyCopy K.FieldTag (K.KeyText t) = Tags.prettyTag t
-    keyCopy _ k = K.showValue k
+    segmentLabel f k = keyText f k
     -- texts without case nor accents, tags segment by segment (the raw
     -- segment breaks ties, so that a tag is followed by its sub-tags), the
     -- other keys (numbers, dates...) in their natural order
@@ -257,6 +259,12 @@ metadataPage db = do
       [ (Tags.tagToSegments t, k) | k@(K.KeyText t) <- keys ]
     keysForest _ keys = [ Tree.Node k [] | k <- sortOn keyOrder keys ]
 
+
+-- | The text of a key of a field, as the users see it: a tag whole ("a > b"),
+-- a value as written in a header (see 'K.showValue')
+keyText :: K.MetaField -> K.DocIndexKey -> T.Text
+keyText K.FieldTag (K.KeyText t) = Tags.prettyTag t
+keyText _ k = K.showValue k
 
 -- | Tags sorted segment by segment, as a forest of tags and sub-tags. The
 -- parents are among the tags, since 'K.FieldTag' has every tag prefix.
@@ -278,10 +286,10 @@ recentPagesCount = 20
 -- archives and the other pages, when the user can read archives.
 serveBrowseAll :: [(T.Text, T.Text)] -> ActM ()
 serveBrowseAll params = do
-  db <- getRestrictedDB
+  (full, db) <- getDBs
   ctx <- askContext
   admin <- Auth.isAdmin
-  archives <- hasArchives
+  archives <- (`hasArchives` full) <$> askLogin
   -- the sources and the archive mode are those of the context
   case Browse.decodeReq (K.customMetaConfig db) (Url.withoutContextParams params) of
     Left err -> serveBadRequest err
@@ -293,23 +301,11 @@ serveBrowseAll params = do
           switchCtx = ctx { K.contextArchive = not $ K.contextArchive ctx }
           switch = if archives || K.contextArchive ctx
                    then Just $ Browse.browseUrl switchCtx req' else Nothing
-          ba = metaIndex db ctx req'
-      in V.renderBrowseAll (baToggles ba) switch (baNextStep ba) (baActive ba)
-                           (baListing ba) (baPages ba) >>= htmlETag db
-
--- | Contents of the browse page (see 'serveBrowseAll'), except the link to
--- switch between the archives and the other pages
-data BrowseAll = BrowseAll
-  { baToggles  :: [(K.MetaField, [V.Toggle])]          -- ^ keys of union fields
-  , baNextStep :: V.BrowseMenu     -- ^ links narrowing the request
-  , baActive   :: V.BrowseFilters  -- ^ keys of the request, with links removing them
-  , baListing  :: V.PagesListing
-  , baPages    :: [K.Page]
-  }
+      in V.renderBrowseAll switch (metaIndex db ctx req') >>= htmlETag db
 
 -- | Contents of the browse page of a request, from the pages the user can
 -- read, with links in the navigation context
-metaIndex :: K.PagesDB -> K.Context -> Browse.BrowseAllReq -> BrowseAll
+metaIndex :: K.PagesDB -> K.Context -> Browse.BrowseAllReq -> V.BrowseAll
 metaIndex db ctx req =
   let idx = K.pagesIndex db
       subset = if M.null req then idx
@@ -349,9 +345,9 @@ metaIndex db ctx req =
                 | f <- fields, isUnion f ]
       toggle f k
         | S.member k (reqKeySet f) =
-            V.Toggle (keyLabel f k) (Browse.browseUrl ctx $ Browse.removeFromReq req (f,k)) True
+            V.Toggle (keyText f k) (Browse.browseUrl ctx $ Browse.removeFromReq req (f,k)) True
         | otherwise =
-            V.Toggle (keyLabel f k) (Browse.browseUrl ctx $ Browse.addToReq req (f,k)) False
+            V.Toggle (keyText f k) (Browse.browseUrl ctx $ Browse.addToReq req (f,k)) False
       -- intersection fields: the keys narrowing the request, and the keys
       -- of the request with a link to remove them
       menu = tags : filterOut [ (f, sortOn keyOrder $ fieldKeys f)
@@ -374,7 +370,7 @@ metaIndex db ctx req =
       -- a field without keys: the pages having it
       active = concat
         [ if S.null ks then [(f, Nothing, Browse.browseUrl ctx $ M.delete f req)]
-          else [ (f, Just $ keyLabel f k, Browse.browseUrl ctx $ Browse.removeFromReq req (f,k))
+          else [ (f, Just $ keyText f k, Browse.browseUrl ctx $ Browse.removeFromReq req (f,k))
                | k <- S.toList ks ]
         | (f, ks) <- M.toList req, not (isUnion f) ]
       -- produce a label and a link to a narrower request
@@ -386,15 +382,12 @@ metaIndex db ctx req =
       pages = case listing of
         V.RecentPages -> take recentPagesCount byMTime
         V.AllPages    -> byMTime
-  in BrowseAll toggles nextStep active listing pages
+  in V.BrowseAll toggles nextStep active listing pages
   where
     nextStepLabel K.FieldTag (K.KeyText tag) = case Tags.tagToSegments tag of
       (t:[]) -> t
       segs      -> T.concat ["> ", last segs]
-    nextStepLabel f k = keyLabel f k
-
-    keyLabel K.FieldTag (K.KeyText tag) = Tags.prettyTag tag
-    keyLabel _ k = K.showValue k
+    nextStepLabel f k = keyText f k
 
     relevantFields idx cmcs =
       let cardinal = RDI.cardinal idx
@@ -419,8 +412,7 @@ serveSearch query
   | Just uid <- T.strip <$> T.stripPrefix "uid:" (T.stripStart query), not (T.null uid) =
       serveUidSearch query uid
   | otherwise = do
-    db <- getRestrictedDB
-    allDB <- getDB
+    (allDB, db) <- getDBs
     ctx <- askContext
     let sources = K.contextSources ctx
         -- all the sources, as those the context can have (see 'withContext')
@@ -451,8 +443,7 @@ serveSearch query
 -- ("page:") or as a file ("file:"), in the archive mode of the context
 serveUidSearch :: T.Text -> T.Text -> ActM ()
 serveUidSearch query uid = do
-  db <- getRestrictedDB
-  allDB <- getDB
+  (allDB, db) <- getDBs
   loginM <- askLogin
   ctxSources <- K.contextSources <$> askContext
   let sources = [ s | K.KeyText s <- RDI.getFieldKeys (K.pagesIndex allDB) K.FieldSource
@@ -516,13 +507,13 @@ withEditablePage uid run = do
 -- file at its save.
 serveEditor :: K.PageUID -> Maybe Int -> ActM ()
 serveEditor uid lineM = withEditablePage uid $ \p level -> do
-  cmc <- K.customMetaConfig <$> getDB
+  db <- getDB
+  let cmc = K.customMetaConfig db
   fileE <- liftIO $ Write.readPageFile (K.pageAbsoluteFSPath p)
   case fileE >>= \(_, t) -> (,) (Edit.splitFile t) <$> Edit.editorMeta cmc level t of
     Left e -> serveFailure $ T.pack e
     Right ((rawHeader, body), meta) -> do
-      vocabulary <- metaVocabulary (fst $ K.pageUID p) (level >= K.AccessAdmin)
-      db <- getDB
+      vocabulary <- metaVocabulary db (fst $ K.pageUID p) (level >= K.AccessAdmin)
       -- the files that the page links, by name
       let source = fst (K.pageUID p)
           files = sortOn (textOrder . T.pack . servedName . FP.takeFileName . snd)
@@ -539,9 +530,8 @@ serveEditor uid lineM = withEditablePage uid $ \p level -> do
 -- the pages of the source that the user can read, archives included, each
 -- list in the order of the metadata page; the access with the admin right
 -- only (see 'Edit.editorMeta'), never the keys of kiwi ('Meta.kiwiKeys').
-metaVocabulary :: K.SourceName -> Bool -> ActM [V.VocabularyEntry]
-metaVocabulary source admin = do
-  db <- getDB
+metaVocabulary :: K.PagesDB -> K.SourceName -> Bool -> ActM [V.VocabularyEntry]
+metaVocabulary db source admin = do
   loginM <- askLogin
   let idx = RDI.narrow (K.pagesIndex db) $
               DI.And [U.qOnly K.FieldSource source, Auth.readableAnyArchiveQuery loginM]
@@ -766,8 +756,8 @@ serveNewPageSources = do
 serveNewPage :: K.SourceName -> ActM ()
 serveNewPage source = withCreatableSource source $ do
   admin <- Auth.isAdmin
-  vocabulary <- metaVocabulary source admin
   db <- getDB
+  vocabulary <- metaVocabulary db source admin
   cd <- asksK K.contentDir
   let auto = maybe True K.scAutoLocation $ K.sourceConfig (K.sourcesConfig db) source
       folders = sortOn textOrder $ map T.pack $ Write.sourceFolders cd db source
@@ -900,7 +890,7 @@ serveFile source uid = do
       | null (linked db [Auth.readableAnyArchiveQuery loginM]) -> serveForbidden
       | otherwise -> do
           cd <- asksK K.contentDir
-          let path = FP.joinPath [cd, T.unpack source, relPath]
+          let path = U.sourceDir cd source FP.</> relPath
               name = servedName $ FP.takeFileName relPath
           -- symbolic links followed
           infoE <- liftIO $ try $ do

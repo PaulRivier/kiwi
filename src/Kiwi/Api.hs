@@ -19,6 +19,7 @@ module Kiwi.Api
   , serveMcp
   ) where
 
+import           Control.Applicative ((<|>))
 import           Control.Exception (IOException, try)
 import           Control.Monad (unless)
 import           Control.Monad.IO.Class (liftIO)
@@ -229,7 +230,7 @@ apiFacets = withSelection ["show"] $ \db pages -> do
               folders = AT.folderCounts
                           [ U.pageInSource cd p
                           | p <- RDI.documentsList sub ]
-              customs = [ (K.cmcName c, typeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
+              customs = [ (K.cmcName c, K.customMetaTypeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
                            [ (K.showValue k, count f k)
                            | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ])
                         | c <- sortOn (textOrder . K.cmcName) (K.customMetaConfig db)
@@ -242,12 +243,6 @@ apiFacets = withSelection ["show"] $ \db pages -> do
     if null pages
       then answer "no page\n"
       else answer $ T.intercalate "\n" $ map facets $ sortOn textOrder sources
-  where
-    typeName t = case t of
-      K.CmtText -> "text"
-      K.CmtInt  -> "int"
-      K.CmtDate -> "date"
-      K.CmtBool -> "bool"
 
 -- | The page of the request, readable by the user, archived or not, as its
 -- file is now (see 'findFreshPage'), with the right of the user; 404
@@ -575,32 +570,31 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p -> do
       es <- o A..: "edits"
       mapM (A.withObject "edit" $ \e -> (,) <$> e A..: "old" <*> e A..: "new") es
     -- the edits of lines, or why one of them can not be read
-    lineEdits v = case v of
-      A.Array es -> mapM lineEdit (zip [1 :: Int ..] (toList es))
-      _ -> Left "lines: expected a list of edits"
-    lineEdit (k, v) = let failWith' :: String -> Either String b
-                          failWith' m = Left ("edit " ++ show k ++ ": " ++ m) in case v of
-      A.Object e ->
-        let int key = case KM.lookup key e of
-              Nothing -> Right Nothing
-              Just n@(A.Number _) | Just i <- AesonT.parseMaybe A.parseJSON n -> Right (Just (i :: Int))
-              -- some clients send every argument as a string
-              Just (A.String t) | Just i <- readMaybe (T.unpack t) -> Right (Just i)
-              Just _ -> failWith' $ AK.toString key ++ " is not a line number"
-            newText = case KM.lookup "new" e of
+    lineEdits v = case AesonT.iparse linesParser v of
+      AesonT.ISuccess edits -> Right edits
+      AesonT.IError _ e -> Left e
+    linesParser (A.Array es) = mapM lineEdit (zip [1 :: Int ..] (toList es))
+    linesParser _ = fail "lines: expected a list of edits"
+    lineEdit (k, v) = AesonT.prependFailure ("edit " ++ show k ++ ": ") $ case v of
+      A.Object e -> do
+        fromM <- lineNumber e "from"
+        toM <- lineNumber e "to"
+        afterM <- lineNumber e "after"
+        moveM <- lineNumber e "move_after"
+        let newM = case KM.lookup "new" e of
               Just (A.String t) -> Just (U.lfOnly t)
               _ -> Nothing
-        in do
-          fromM <- int "from"
-          toM <- int "to"
-          afterM <- int "after"
-          moveM <- int "move_after"
-          case (fromM, afterM, moveM, newText) of
-            (Just from, Nothing, Nothing, Just t) -> Right $ Edit.ReplaceLines from (fromMaybe from toM) t
-            (Nothing, Just after, Nothing, Just t) | isNothing toM -> Right $ Edit.InsertAfter after t
-            (Just from, Nothing, Just after, Nothing) -> Right $ Edit.MoveAfter from (fromMaybe from toM) after
-            _ -> failWith' "expected from (and to) with new, after with new, or from (and to) with move_after"
-      _ -> failWith' "expected an object"
+        case (fromM, afterM, moveM, newM) of
+          (Just from, Nothing, Nothing, Just t) -> return $ Edit.ReplaceLines from (fromMaybe from toM) t
+          (Nothing, Just after, Nothing, Just t) | isNothing toM -> return $ Edit.InsertAfter after t
+          (Just from, Nothing, Just after, Nothing) -> return $ Edit.MoveAfter from (fromMaybe from toM) after
+          _ -> fail "expected from (and to) with new, after with new, or from (and to) with move_after"
+      _ -> fail "expected an object"
+    -- a line number, if given; some clients send every argument as a string
+    lineNumber e key = case KM.lookup key e of
+      Nothing -> return Nothing
+      Just (A.String t) | Just i <- readMaybe (T.unpack t) -> return (Just i)
+      Just n -> Just <$> A.parseJSON n <|> fail (AK.toString key ++ " is not a line number")
     -- what an edit of lines did, with the lines around its new passage
     lineEditText new k e (Edit.LineResult (a, z) (a0, z0)) =
       let what = case e of
@@ -661,16 +655,16 @@ apiMetadata :: ActM ()
 apiMetadata = withBodyText $ \script -> do
   checkM <- queryParamMaybe "check"
   messageM <- queryParamMaybe "message"
-  let check = checkM == Just ("yes" :: T.Text)
+  let mode = if checkM == Just ("yes" :: T.Text) then Write.CheckOnly else Write.Apply
   case MS.parseScript script of
     Left err -> failWith Net.status400 (T.pack err)
     Right [] -> failWith Net.status400 "the script has no command"
     Right cmds -> withAccount $ \login -> do
       ss <- askState
-      r <- liftIO $ Write.runMetaScript ss login messageM check cmds
+      r <- liftIO $ Write.runMetaScript ss login messageM mode cmds
       case r of
         Left f -> writeFailed f
-        Right done -> answer $ T.unlines $ Write.metaScriptResult check done
+        Right done -> answer $ T.unlines $ Write.metaScriptResult mode done
 
 
 -- | POST /mcp: a message of the Model Context Protocol (see "Kiwi.Mcp"),
