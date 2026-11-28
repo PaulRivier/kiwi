@@ -16,6 +16,9 @@ module Kiwi.Auth
   , sessionStatus        -- exported for tests
     -- * API tokens
   , tokensFile
+  , accountsFile
+  , sessionsFile
+  , findAccount
   , loadTokens
   , dumpTokens
   , tokenLogin
@@ -33,6 +36,8 @@ module Kiwi.Auth
   , loginIsAdmin
   , pageAccessLevel
   , accessLevel
+  , canCreateIn
+  , creatableSources
   , readableQuery
   , readableAnyArchiveQuery
   , randomText
@@ -53,8 +58,8 @@ module Kiwi.Auth
 
 import           Control.Concurrent.MVar (readMVar, modifyMVar_, withMVar)
 import           Control.Concurrent.QSem (QSem, waitQSem, signalQSem)
-import           Control.Exception (IOException, bracket_, bracketOnError, evaluate, try)
-import           Control.Monad (join, void)
+import           Control.Exception (IOException, bracket_, evaluate, try)
+import           Control.Monad (join)
 import           Control.Monad.Reader
 import qualified Crypto.Error as CE
 import           Crypto.Hash (hashWith, SHA256 (..))
@@ -69,18 +74,16 @@ import qualified Data.Map.Strict as M
 import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import qualified Data.Text.IO as TSIO
 import qualified Data.Time as Time
-import qualified System.Directory as D
 import qualified System.FilePath as FP
-import           System.IO (hClose, hSetEncoding, openTempFile, utf8)
 import qualified System.Posix.Files as PF
 import           System.Posix.Types (UserID)
 import qualified Web.Scotty.Cookie as CK
 
 import qualified Kiwi.Log as Log
+import           Kiwi.Meta (sourceMeta)
 import           Kiwi.Types
-import           Kiwi.Utils (asksK, getFileContent, tshow)
+import           Kiwi.Utils (asksK, getFileContent, tshow, askState, askLogin)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
 
@@ -105,7 +108,7 @@ modifySessions f = do
   liftIO $ modifyMVar_ sM $ \s -> do
     now <- Time.getCurrentTime
     let newS = M.filter (isSessionValid now) $ f s
-    warningM <- dumpSessions newS $ FP.combine kd "_sessions"
+    warningM <- dumpSessions newS $ sessionsFile kd
     mapM_ (logger' Log.Warn . T.pack) warningM
     return newS
 
@@ -151,11 +154,7 @@ sessionStatus accounts' now sessionM = case sessionM of
   Nothing -> NoSession
   Just s
     | not (isSessionValid now s) -> NoSession
-    | otherwise -> case L.find (\a -> accountId a == user) accounts' of
-        Just a | saltFingerprint (accountSalt a) == sessionSaltFp s ->
-                   ActiveSession (Login user (accountGroups a) (sessionTime s))
-        _ -> RevokedSession user
-    where user = sessionUser s
+    | otherwise -> maybe (RevokedSession $ sessionUser s) ActiveSession $ sessionLogin accounts' s
 
 -- | Login of the request, from the session cookie. The groups are those of
 -- the account in memory (read again at each login and reload), and the
@@ -230,6 +229,28 @@ dumpSessions sessions' p = writePrivateFile p $ renderSessions sessions'
 tokensFile :: FP.FilePath -> FP.FilePath
 tokensFile kiwiDir' = FP.combine kiwiDir' "_tokens"
 
+-- | File of the accounts, next to kiwi.ini (see 'loadAccounts')
+accountsFile :: FP.FilePath -> FP.FilePath
+accountsFile kiwiDir' = FP.combine kiwiDir' "_accounts"
+
+-- | File of the sessions, next to kiwi.ini (see 'parseSessions')
+sessionsFile :: FP.FilePath -> FP.FilePath
+sessionsFile kiwiDir' = FP.combine kiwiDir' "_sessions"
+
+-- | The account of this login, if any
+findAccount :: [Account] -> T.Text -> Maybe Account
+findAccount accounts' l = L.find ((== l) . accountId) accounts'
+
+-- | The login that a session or a token gives (see 'Session'): with the
+-- current groups of its account, when the account still exists and has the
+-- same salt (no new password since)
+sessionLogin :: [Account] -> Session -> Maybe Login
+sessionLogin accounts' s = do
+  a <- findAccount accounts' (sessionUser s)
+  if saltFingerprint (accountSalt a) == sessionSaltFp s
+    then Just (Login (accountId a) (accountGroups a) (sessionTime s))
+    else Nothing
+
 -- | The tokens of the file, none when it does not exist
 loadTokens :: FP.FilePath -> IO Sessions
 loadTokens p = maybe M.empty parseSessions <$> getFileContent p
@@ -242,12 +263,7 @@ dumpTokens tokens p = writePrivateFile p $ renderSessions tokens
 -- | Login given by a token (its hash is the key of the tokens, see
 -- 'hashToken'), with the current groups of its account
 tokenLogin :: [Account] -> Sessions -> T.Text -> Maybe Login
-tokenLogin accounts' tokens token = do
-  t <- M.lookup (hashToken token) tokens
-  a <- L.find (\a -> accountId a == sessionUser t) accounts'
-  if saltFingerprint (accountSalt a) == sessionSaltFp t
-    then Just (Login (accountId a) (accountGroups a) (sessionTime t))
-    else Nothing
+tokenLogin accounts' tokens token = M.lookup (hashToken token) tokens >>= sessionLogin accounts'
 
 -- | A new API token of an account, with its key in the tokens
 newApiToken :: Account -> IO (T.Text, (T.Text, Session))
@@ -348,7 +364,7 @@ hashPassword salt pass =
 
 -- | Whether the user of the request is an admin
 isAdmin :: ActM Bool
-isAdmin = loginIsAdmin <$> asksK (login . requestState)
+isAdmin = loginIsAdmin <$> askLogin
 
 -- | Whether the user is logged in, and in the "admin" group
 loginIsAdmin :: Maybe Login -> Bool
@@ -427,7 +443,7 @@ refusedLinesWarning p ns = Just $ concat
 -- newer one. On a read error, the accounts are kept as they are, and the
 -- error is logged.
 reloadAccounts :: ActM ()
-reloadAccounts = asksK id >>= liftIO . reloadAccountsIO
+reloadAccounts = askState >>= liftIO . reloadAccountsIO
 
 -- | 'reloadAccounts', out of a request (see 'Kiwi.Server.reloadKiwi')
 reloadAccountsIO :: ServerState -> IO ()
@@ -435,7 +451,7 @@ reloadAccountsIO ss = do
   let accR = accounts ss
       lock = accountsLock ss
       logger' = logger ss
-      p = FP.combine (kiwiDir ss) "_accounts"
+      p = accountsFile (kiwiDir ss)
   withMVar lock $ \_ -> do
     r <- try $ loadAccounts p
     case r of
@@ -501,27 +517,17 @@ parseGroups t =
         | otherwise -> Right groups
 
 
--- | Write a file atomically, only readable by its owner: the content goes
--- to a temporary file of the same folder, created with mode 0600 (by
--- 'openTempFile'), which then replaces the file. The new file keeps the
--- owner and group of the former one when possible (kiwi access run with
--- sudo); otherwise, if its owner changes, a warning is returned.
+-- | Write a file atomically (see 'U.atomicWrite'), only readable by its
+-- owner: the temporary file has the mode 0600. The new file keeps the owner
+-- and group of the former one when possible (kiwi access run with sudo);
+-- otherwise, if its owner changes, a warning is returned.
 writePrivateFile :: FP.FilePath -> T.Text -> IO (Maybe String)
 writePrivateFile p content = do
   oldOwnerM <- either (\e -> const Nothing (e :: IOException))
                       (\st -> Just (PF.fileOwner st, PF.fileGroup st))
                <$> try (PF.getFileStatus p)
-  bracketOnError (openTempFile dir (FP.takeFileName p ++ ".tmp"))
-                 (\(tmp, h) -> hClose h >> void (try (D.removeFile tmp) :: IO (Either IOException ())))
-                 (\(tmp, h) -> do
-                     hSetEncoding h utf8
-                     TSIO.hPutStr h content
-                     hClose h
-                     warningM <- traverse (keepOwner tmp) oldOwnerM
-                     D.renameFile tmp p
-                     return $ join warningM)
+  U.atomicWrite p (\tmp -> join <$> traverse (keepOwner tmp) oldOwnerM) (TE.encodeUtf8 content)
   where
-    dir = FP.takeDirectory p
     keepOwner tmp (u, g) = do
       st <- PF.getFileStatus tmp
       if (PF.fileOwner st, PF.fileGroup st) == (u, g) then return Nothing
@@ -560,3 +566,20 @@ clientAddress s =
 -- or other non printable characters (no forged lines), and not too long
 sanitizeLogText :: T.Text -> T.Text
 sanitizeLogText = T.take 100 . T.filter isPrint
+
+
+-- | The sources where the user can create a page (see 'canCreateIn')
+creatableSources :: PagesDB -> Maybe Login -> [SourceName]
+creatableSources db loginM = filter (canCreateIn db loginM) (M.keys $ dbSources db)
+
+-- | Whether the user can create a page in this source: when kiwi writes in
+-- the source (see 'SourceMode'), and a page without header would get there
+-- an access (default of the config and of the source) that gives the user
+-- the write right; every source where kiwi writes for the admins (see
+-- 'Kiwi.Write.createPage', which checks the access of the page created)
+canCreateIn :: PagesDB -> Maybe Login -> SourceName -> Bool
+canCreateIn db loginM source =
+  U.isWritableSource db source &&
+  accessLevel loginM (fromMaybe [] $ metaAccess $ sourceMeta scM (defaultMeta db))
+    >= Just AccessWrite
+  where scM = sourceConfig (sourcesConfig db) source

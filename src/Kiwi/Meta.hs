@@ -13,7 +13,10 @@ module Kiwi.Meta
   , adminKeys
   , kiwiKeys
   , isValidUid
-  , uidFromBytes
+  , uidFromBytes  -- exported for tests
+  , crockford
+  , randomUid
+  , freshUid
   , parseAccess
   , splitPage
   , parseHeader
@@ -28,6 +31,7 @@ module Kiwi.Meta
 import           Control.Applicative ((<|>))
 import           Control.Monad (mfilter)
 import           Data.Bits ((.&.))
+import qualified Crypto.Random as CR
 import qualified Data.ByteString as BS
 import           Data.Char (isAlphaNum, isSpace)
 import qualified Data.List as L
@@ -38,8 +42,7 @@ import qualified Data.Text as T
 
 import           Kiwi.Tags (splitMeta, splitTags, tagToSegments)
 import           Kiwi.Types
-import           Kiwi.Utils (splitOnFirst, parseLangSetting, parseBool, readCustomValue,
-                             showCustomValue, showLangSetting, nubSort, escapeChars)
+import           Kiwi.Utils (splitOnFirst, nubSort, escapeChars)
 
 
 -- | Metadata without any field
@@ -137,8 +140,22 @@ isValidUid u = not (T.null u) && T.length u <= 64 &&
 -- alphabet by byte (its 5 low bits, so that each character is equally
 -- likely). Kiwi draws 10 bytes, so 50 bits.
 uidFromBytes :: BS.ByteString -> T.Text
-uidFromBytes = T.pack . map (\b -> T.index crockford (fromIntegral (b .&. 31))) . BS.unpack
-  where crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+uidFromBytes = T.pack . map (\b -> crockford !! fromIntegral (b .&. 31)) . BS.unpack
+
+-- | The Crockford base32 alphabet, in upper case: the characters of the
+-- uids that kiwi gives
+crockford :: String
+crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+-- | A new random uid: 10 characters of 'crockford' (50 bits)
+randomUid :: IO T.Text
+randomUid = uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
+
+-- | A new random uid that is not taken (the predicate says which are)
+freshUid :: (T.Text -> Bool) -> IO T.Text
+freshUid taken = do
+  u <- randomUid
+  if taken u then freshUid taken else return u
 
 -- | Groups of an access list ("family:w, friends, me:a"), with their right,
 -- and the items that can not be read. The right of a group is read (r, the

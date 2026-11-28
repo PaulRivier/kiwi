@@ -2,17 +2,19 @@ module Kiwi.Utils
   ( -- * Server state access
     asksK
   , getDB
+  , askState
+  , askLogin
+  , askUser
+  , askContext
   , isWritableSource
-    -- * Metadata
-  , parseLangSetting
-  , pageContent
-  , inlinesText
-  , parseBool
-  , readCustomValue
-  , showCustomValue
-  , showLangSetting
+    -- * Paths
+  , sourceDir
+  , sourceOfPath
+  , pageInSource
     -- * Lists
   , nubSort
+  , groupOn
+  , groupMap
     -- * DocIndex queries
   , qAny
   , qOnly
@@ -21,6 +23,8 @@ module Kiwi.Utils
   , isDotFile
   , isValidMdFilename
     -- * IO
+  , atomicWrite
+  , removeQuietly
   , traverseDir
   , getFileContent
   , timeIO
@@ -34,7 +38,9 @@ module Kiwi.Utils
   , unquoteETag
   ) where
 
+import           Control.Exception (IOException, bracketOnError, try)
 import           Control.Monad (forM)
+import qualified Data.ByteString as BS
 import           Control.Monad.Reader
 import           Data.Char (isAlphaNum)
 import           Data.IORef
@@ -42,13 +48,10 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.IO as TSIO
-import qualified Data.Time as Time
 import           GHC.Clock (getMonotonicTime)
 import qualified System.Directory as D
 import qualified System.FilePath as FP
-import qualified Text.Pandoc.Definition as PD
-import qualified Text.Pandoc.Walk as PW
-import           Text.Read (readMaybe)
+import           System.IO (hClose, openBinaryTempFile)
 
 import           Kiwi.Types
 import qualified Utils.DocIndex as DI
@@ -64,92 +67,55 @@ getDB = do
 asksK :: (ServerState -> a) -> ActM a
 asksK = serverM . asks
 
+-- | The state of the server
+askState :: ActM ServerState
+askState = asksK id
+
+-- | The login of the request, if any (see 'Kiwi.Request.withLogin')
+askLogin :: ActM (Maybe Login)
+askLogin = asksK (login . requestState)
+
+-- | The user of the request: their login, empty when anonymous
+askUser :: ActM T.Text
+askUser = maybe "" loginUser <$> askLogin
+
+-- | The navigation context of the request (see 'Kiwi.Request.withContext')
+askContext :: ActM Context
+askContext = asksK (context . requestState)
+
 -- | Whether kiwi writes in this source (see 'SourceMode'); a source unknown
 -- at the last load is read-only
 isWritableSource :: PagesDB -> SourceName -> Bool
 isWritableSource db source = M.lookup source (dbSources db) == Just WriteAllowed
 
 
+-- | The folder of a source, in the content folder
+sourceDir :: FP.FilePath -> SourceName -> FP.FilePath
+sourceDir contentDir' source = contentDir' FP.</> T.unpack source
+
+-- | The source of a file of the content folder (its absolute path): the
+-- first folder of its path in the content folder
+sourceOfPath :: FP.FilePath -> FP.FilePath -> SourceName
+sourceOfPath contentDir' path =
+  T.pack $ concat $ take 1 $ FP.splitDirectories $ FP.makeRelative contentDir' path
+
+-- | The path of the file of a page from the top of its source
+pageInSource :: FP.FilePath -> Page -> FP.FilePath
+pageInSource contentDir' p =
+  FP.makeRelative (sourceDir contentDir' (fst $ pageUID p)) (pageAbsoluteFSPath p)
+
 nubSort :: Ord a => [a] -> [a]
 nubSort = S.toList . S.fromList
 
--- | Parse a lang field: "french", "auto/french", or "auto" alone, which
--- falls back to english
-parseLangSetting :: T.Text -> Either String LangSetting
-parseLangSetting t = case map T.strip $ T.splitOn "/" $ T.toLower t of
-  ["auto"]    -> Right $ LangAuto English
-  ["auto", l] -> LangAuto <$> parseLang l
-  [l]         -> LangFixed <$> parseLang l
-  _           -> Left $ "invalid lang \"" ++ T.unpack (T.strip t)
-                        ++ "\", expected LANG, auto or auto/LANG"
+-- | The runs of consecutive elements with the same key, with their key
+groupOn :: Eq k => (a -> k) -> [a] -> [(k, [a])]
+groupOn _ [] = []
+groupOn key (x : xs) = (key x, x : same) : groupOn key others
+  where (same, others) = span ((== key x) . key) xs
 
--- | Text of the page content, for indexing and search excerpts. The blocks
--- (paragraphs, headers, table cells, lines…) are separated by a space, so
--- that the last word of a block is not stuck to the first one of the next.
--- A new text, never a slice of the texts of the document (those of
--- commonmark are slices of a copy of the whole content): 'inlinesText'
--- joins several pieces, since every block is between two spaces.
-pageContent :: PD.Pandoc -> T.Text
-pageContent = T.unwords . T.words . inlinesText . PW.walk spaced
-  where
-    spaced :: PD.Block -> PD.Block
-    spaced b = case b of
-      PD.Plain is          -> PD.Plain (sp is)
-      PD.Para is           -> PD.Para (sp is)
-      PD.Header n a is     -> PD.Header n a (sp is)
-      PD.LineBlock ls      -> PD.LineBlock (map sp ls)
-      PD.DefinitionList ds -> PD.DefinitionList [ (sp t, d) | (t, d) <- ds ]
-      _                    -> b
-    sp is = PD.Space : is ++ [PD.Space]
-
--- | Text of the inlines of a document or of a part of it, at any depth,
--- without formatting (index, table of contents, alt attributes)
-inlinesText :: PW.Walkable PD.Inline a => a -> T.Text
-inlinesText = PW.query textOf
-  where
-    textOf :: PD.Inline -> T.Text
-    textOf (PD.Str s)    = s
-    textOf (PD.Code _ s) = s
-    textOf (PD.Math _ s) = s
-    textOf PD.Space      = " "
-    textOf PD.SoftBreak  = " "
-    textOf PD.LineBreak  = " "
-    textOf _          = ""
-
-
--- | yes, true, 1 or no, false, 0, ignoring case
-parseBool :: T.Text -> Maybe Bool
-parseBool b = case T.toLower (T.strip b) of
-  v | v `elem` ["yes", "true", "1"] -> Just True
-    | v `elem` ["no", "false", "0"] -> Just False
-    | otherwise -> Nothing
-
-
--- | Value of a custom metadata, if it can be read for its type
-readCustomValue :: CustomMetaType -> T.Text -> Maybe DocIndexKey
-readCustomValue t v = case t of
-  CmtText -> Just $ KeyText v
-  CmtInt  -> KeyInt <$> readMaybe (T.unpack v)
-  CmtDate -> KeyDay <$> Time.parseTimeM True Time.defaultTimeLocale "%Y-%-m-%-d"
-                                        (T.unpack v)
-  CmtBool -> KeyBool <$> parseBool v
-
-
--- | Text of a custom metadata value, read back by 'readCustomValue'
-showCustomValue :: DocIndexKey -> T.Text
-showCustomValue k = case k of
-  KeyText t        -> t
-  KeyInt i         -> T.pack $ show i
-  KeyDay d         -> T.pack $ Time.formatTime Time.defaultTimeLocale "%Y-%m-%d" d
-  KeyBool b        -> if b then "yes" else "no"
-  KeyLang l        -> langName l
-  KeyPairText (a, b) -> a <> ":" <> b
-
--- | Text of a lang setting, read back by 'parseLangSetting'
-showLangSetting :: LangSetting -> T.Text
-showLangSetting (LangFixed l) = langName l
-showLangSetting (LangAuto l)  = "auto/" <> langName l
-
+-- | The values of each key, in their order
+groupMap :: Ord k => [(k, v)] -> M.Map k [v]
+groupMap kvs = M.fromListWith (flip (++)) [ (k, [v]) | (k, v) <- kvs ]
 
 -- DocIndex request helpers
 
@@ -190,6 +156,25 @@ traverseDir top include = do
     if s then traverseDir path include else return [path]
   return (concat paths)
 
+
+-- | Writes a file atomically: the bytes go to a temporary file of the same
+-- folder (a dot file, never loaded as a page), that the action prepares (its
+-- mode, its owner: its result is the one of the write), and which then
+-- replaces the file. The temporary file is removed on an exception.
+atomicWrite :: FP.FilePath -> (FP.FilePath -> IO a) -> BS.ByteString -> IO a
+atomicWrite path prepare bytes =
+  bracketOnError (openBinaryTempFile (FP.takeDirectory path) ("." ++ FP.takeFileName path))
+                 (\(tmp, h) -> hClose h >> removeQuietly tmp)
+                 (\(tmp, h) -> do
+                     BS.hPut h bytes
+                     hClose h
+                     r <- prepare tmp
+                     D.renameFile tmp path
+                     return r)
+
+-- | Removes a file, if it can (it may be gone already)
+removeQuietly :: FP.FilePath -> IO ()
+removeQuietly p = () <$ (try (D.removeFile p) :: IO (Either IOException ()))
 
 getFileContent :: FP.FilePath -> IO (Maybe T.Text)
 getFileContent p = do

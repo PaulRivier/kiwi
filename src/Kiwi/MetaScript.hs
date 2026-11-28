@@ -34,7 +34,7 @@ module Kiwi.MetaScript
 import           Data.Char (isAlphaNum, isSpace)
 import           Data.Either (partitionEithers)
 import           Data.Bifunctor (first)
-import           Data.List (find, nubBy)
+import           Data.List (nubBy)
 import           Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import           Data.Void (Void)
@@ -45,7 +45,7 @@ import           Kiwi.Meta (clearMeta, emptyMeta, invalidMetaValues, keepOnlyMet
                             mergeMeta, parseHeader, writeHeader, writeTags)
 import           Kiwi.Tags (segmentsToTag, splitMeta, splitTags, tagToSegments)
 import           Kiwi.Types
-import           Kiwi.Utils (escapeChars, readCustomValue)
+import           Kiwi.Utils (escapeChars)
 
 
 -- | An item of a "pages" line
@@ -212,7 +212,7 @@ fieldKind cmc k
       (Just x, Just y) -> x == y
       _ -> a == b
   | otherwise = List (==)
-  where lookupConfig = find ((== k) . cmcName) cmc
+  where lookupConfig = customConfig cmc k
 
 -- | Applies a command to the header of a page (one of the pages of its
 -- "pages" line): the new header, Nothing when the command does not change

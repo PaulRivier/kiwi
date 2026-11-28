@@ -17,6 +17,7 @@ module Kiwi.Browse
 import           Control.Monad (foldM)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
+import           Data.Maybe (isJust)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Time as Time
@@ -24,7 +25,7 @@ import qualified Data.Time as Time
 import           Kiwi.Tags (tagToSegments, segmentsToTag)
 import           Kiwi.Types
 import           Kiwi.Url (contextParams, renderParams)
-import           Kiwi.Utils (readCustomValue, tshow)
+import           Kiwi.Utils (tshow)
 import qualified Utils.DocIndex as DI
 
 
@@ -115,7 +116,7 @@ decodeReq :: [CustomMetaConfig] -> [(T.Text, T.Text)] -> Either T.Text BrowseAll
 decodeReq cmcs = foldM addParam M.empty
   where
     addParam r ("has", v)
-      | any ((== v) . cmcName) cmcs = Right $ addFieldToReq r (FieldCustom v)
+      | isJust (customConfig cmcs v) = Right $ addFieldToReq r (FieldCustom v)
       | otherwise = Left $ T.append "unknown metadata: " v
     addParam r (n, v) = do
       (f, readKey) <- maybe (Left $ T.append "unknown parameter: " n) Right $
@@ -130,7 +131,7 @@ decodeReq cmcs = foldM addParam M.empty
     fieldReader "lang" = Just (FieldLang, either (const Nothing) (Just . KeyLang) . parseLang)
     fieldReader n = do
       name <- T.stripPrefix "m." n
-      cmc <- L.find ((== name) . cmcName) cmcs
+      cmc <- customConfig cmcs name
       return (FieldCustom name, nonEmpty $ readCustomValue $ cmcType cmc)
 
     readText t = if T.null t then Nothing else Just $ KeyText t

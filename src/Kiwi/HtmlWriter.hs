@@ -29,7 +29,8 @@ import           Lucid.Base (commuteHtmlT2, makeAttributes)
 import qualified Text.Pandoc.Definition as PD
 
 import           Kiwi.Types (PageUID)
-import           Kiwi.Utils (inlinesText, tshow)
+import           Kiwi.PlainText (inlinesText)
+import           Kiwi.Utils (tshow)
 
 
 -- | Footnotes met so far, by number (from 1)

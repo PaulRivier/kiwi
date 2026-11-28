@@ -26,35 +26,19 @@ module Kiwi.Controller
   , logUserIn
   , logUserOut
   , serveFile
-  , serveNotFound
-  , serveError
-  , withLogin
-  , withContext
-  , withETag
-  , ifAdmin
-  , sameOrigin
-  , getRestrictedDB
-  , relatedOf
-  , findPage
-  , findFreshPage
-  , textOrder
-  , keyOrder
   , BrowseAll (..)    -- exported for tests
   , metaIndex         -- exported for tests
   ) where
 
 import           Control.Concurrent (forkIO)
-import           Control.Concurrent.MVar (modifyMVar_, readMVar)
-import           Control.Exception (IOException, SomeException, fromException, try)
+import           Control.Exception (IOException, try)
 import           Control.Monad (forM_, unless)
 import           Control.Monad.Reader
-import           Crypto.Hash (SHA1, hashlazy)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import           Data.IORef (readIORef)
-import           Data.Function (on)
-import           Data.List (find, groupBy, isPrefixOf, sort, sortOn)
+import           Data.List (isPrefixOf, sort, sortOn)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import           Data.Ord (Down (..))
@@ -62,7 +46,6 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
-import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Time as Time
 import qualified Data.Tree as Tree
 import qualified Network.HTTP.Types as Net
@@ -74,8 +57,7 @@ import qualified System.Process as Proc
 import           Text.Read (readMaybe)
 import qualified Text.Pandoc.Definition as PD
 import qualified Network.Wai as Wai
-import           Web.Scotty.Trans (ScottyException (..), formParam, queryParams, redirect,
-                                   request, setHeader, status, html)
+import           Web.Scotty.Trans (formParam, redirect, request, setHeader, status, html)
 import qualified Web.Scotty.Trans as Scotty
 
 import           Kiwi.Types (ActM)
@@ -86,8 +68,7 @@ import           Kiwi.Meta (parseHeader)
 import           Kiwi.Files (servedName)
 import qualified Kiwi.Files as Files
 import           Kiwi.Pandoc (pageDoc, newPageDoc, embeddedDoc)
-import           Kiwi.Search (searchPages, queryTerms, queryLang, searchLang, stripAccents,
-                              excerpt)
+import           Kiwi.Search (searchPages, queryTerms, queryLang, searchLang, excerpt)
 import           Kiwi.PagesDB (brokenLinks)
 import qualified Kiwi.Types as K
 import qualified Kiwi.MetaScript as MS
@@ -95,10 +76,11 @@ import qualified Kiwi.View as V
 import qualified Kiwi.Write as Write
 import qualified Kiwi.Auth as Auth
 import qualified Kiwi.Browse as Browse
-import qualified Kiwi.Related as Related
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (getDB, asksK, tshow)
+import           Kiwi.Order (keyOrder, segOrder, textOrder)
+import           Kiwi.Request
+import           Kiwi.Utils (getDB, asksK, tshow, askState, askLogin, askUser, askContext)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
 import qualified Utils.DocIndex.Restricted as RDI
@@ -138,8 +120,7 @@ orRenderError path (Left e) = do
 serveDoctor :: ActM ()
 serveDoctor = do
   db <- getRestrictedDB
-  let brokenPages = M.fromListWith (flip (++))
-                      [ (K.pageUID pg, [snd uid]) | (pg, uid) <- brokenLinks $ K.pagesIndex db ]
+  let brokenPages = U.groupMap [ (K.pageUID pg, snd uid) | (pg, uid) <- brokenLinks $ K.pagesIndex db ]
       -- page by page, in the order of the file paths, so source by source
       -- the sources where kiwi writes only: the others can not be changed
       writable = U.isWritableSource db
@@ -151,13 +132,11 @@ serveDoctor = do
                                [ "file:" <> f | f <- K.pageFiles pg
                                               , M.notMember (source, f) (K.sourceFiles db) ]
                , not (null targets) ]
-      bySource = [ (fst $ K.pageUID pg, pages)
-                 | pages@((pg, _) : _) <- groupBy ((==) `on` (fst . K.pageUID . fst)) byPage ]
+      bySource = U.groupOn (fst . K.pageUID . fst) byPage
       -- the files that are not loaded, for admins only: their access is
       -- unknown, and they are in the archives or not
       errors = [ (s, [ (p, e) | (_, p, e) <- es ])
-               | es@((s, _, _) : _) <- groupBy ((==) `on` (\(src, _, _) -> src))
-                                               (K.loadErrors db)
+               | (s, es) <- U.groupOn (\(src, _, _) -> src) (K.loadErrors db)
                , writable s ]
   admin <- Auth.isAdmin
   -- the files that no page links, for admins only (the others can not know
@@ -166,10 +145,8 @@ serveDoctor = do
     full <- getDB
     let linked = S.fromList [ (fst $ K.pageUID pg, f)
                             | pg <- RDI.documentsList $ K.pagesIndex full, f <- K.pageFiles pg ]
-    return [ (s, map snd fs)
-           | fs@((s, _) : _) <- groupBy ((==) `on` fst)
-               [ (s, (p, u)) | ((s, u), p) <- M.toList $ K.sourceFiles full
-                        , writable s, S.notMember (s, u) linked ] ]
+    return $ M.toList $ U.groupMap
+      [ (s, (p, u)) | ((s, u), p) <- M.toList $ K.sourceFiles full, writable s, S.notMember (s, u) linked ]
   r <- V.renderDoctor (if admin then sortOn (textOrder . fst) errors else [])
                       (sortOn (textOrder . fst) bySource)
                       (sortOn (textOrder . fst) [ (s, sort ps) | (s, ps) <- unlinked ])
@@ -220,8 +197,8 @@ serveMetaScript = ifAdmin $ do
   action <- formParam "action"
   let check = action /= ("apply" :: T.Text)
   withEditRequest script $ do
-    ss <- asksK id
-    loginM <- asksK (K.login . K.requestState)
+    ss <- askState
+    loginM <- askLogin
     result <- case MS.parseScript script of
       Left err -> return $ Left (T.pack err)
       Right [] -> return $ Left "the script has no command"
@@ -240,7 +217,7 @@ editorPage script result = do
 -- | The metadata page (see 'serveMetadata')
 metadataPage :: K.PagesDB -> ActM TL.Text
 metadataPage db = do
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   admin <- Auth.isAdmin
   let idx = K.pagesIndex db
       sources = sortOn textOrder [ s | K.KeyText s <- RDI.getFieldKeys idx K.FieldSource ]
@@ -258,9 +235,7 @@ metadataPage db = do
       fieldLink _ _ = Nothing
       -- a custom field: its description, else its name
       description (K.FieldCustom n) =
-        Just $ case [ d | c <- K.customMetaConfig db, K.cmcName c == n, Just d <- [K.cmcDescription c] ] of
-          d : _ -> d
-          [] -> n
+        Just $ fromMaybe n $ K.customConfig (K.customMetaConfig db) n >>= K.cmcDescription
       description _ = Nothing
       entry s sub f k = V.MetaEntry
         { V.metaLabel = keyLabel f k
@@ -283,22 +258,6 @@ metadataPage db = do
       [ (Tags.tagToSegments t, k) | k@(K.KeyText t) <- keys ]
     keysForest _ keys = [ Tree.Node k [] | k <- sortOn keyOrder keys ]
 
--- | Order of a segment of a tag: without case nor accents, the raw segment
--- breaking ties, so that a tag is followed by its sub-tags
-segOrder :: T.Text -> (T.Text, T.Text)
-segOrder seg = (textOrder seg, seg)
-
--- | Order of the texts (sources, metadata keys), without case nor accents,
--- the ligatures written as their letters ("œufs" as "oeufs")
-textOrder :: T.Text -> T.Text
-textOrder = T.replace "æ" "ae" . T.replace "œ" "oe" . stripAccents . T.toLower
-
--- | Order of the keys of a field: the texts without case nor accents (the raw
--- text breaks ties), the other keys (numbers, dates...) in their natural
--- order
-keyOrder :: K.DocIndexKey -> Either (T.Text, T.Text) K.DocIndexKey
-keyOrder (K.KeyText t) = Left (textOrder t, t)
-keyOrder k = Right k
 
 -- | Tags sorted segment by segment, as a forest of tags and sub-tags. The
 -- parents are among the tags, since 'K.FieldTag' has every tag prefix.
@@ -321,7 +280,7 @@ recentPagesCount = 20
 serveBrowseAll :: [(T.Text, T.Text)] -> ActM ()
 serveBrowseAll params = do
   db <- getRestrictedDB
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   admin <- Auth.isAdmin
   archives <- hasArchives
   -- the sources and the archive mode are those of the context
@@ -463,7 +422,7 @@ serveSearch query
   | otherwise = do
     db <- getRestrictedDB
     allDB <- getDB
-    ctx <- asksK (K.context . K.requestState)
+    ctx <- askContext
     let sources = K.contextSources ctx
         -- all the sources, as those the context can have (see 'withContext')
         allSources = [ s | K.KeyText s <- RDI.getFieldKeys (K.pagesIndex allDB) K.FieldSource ]
@@ -495,8 +454,8 @@ serveUidSearch :: T.Text -> T.Text -> ActM ()
 serveUidSearch query uid = do
   db <- getRestrictedDB
   allDB <- getDB
-  loginM <- asksK (K.login . K.requestState)
-  ctxSources <- asksK (K.contextSources . K.context . K.requestState)
+  loginM <- askLogin
+  ctxSources <- K.contextSources <$> askContext
   let sources = [ s | K.KeyText s <- RDI.getFieldKeys (K.pagesIndex allDB) K.FieldSource
                     , S.null ctxSources || S.member s ctxSources ]
       pages = mapMaybe (\s -> findPage db (s, uid)) sources
@@ -535,7 +494,7 @@ serveEditPage (cmd, args) pgId = do
 accessLevel :: K.Page -> ActM (Maybe K.AccessLevel)
 accessLevel p = do
   db <- getDB
-  (\loginM -> Auth.pageAccessLevel db loginM p) <$> asksK (K.login . K.requestState)
+  (\loginM -> Auth.pageAccessLevel db loginM p) <$> askLogin
 
 -- | Runs the action on the page and the right of the user, when the user can
 -- edit it (write right). A page that the user can not read is not found,
@@ -584,7 +543,7 @@ serveEditor uid lineM = withEditablePage uid $ \p level -> do
 metaVocabulary :: K.SourceName -> Bool -> ActM [V.VocabularyEntry]
 metaVocabulary source admin = do
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   let idx = RDI.narrow (K.pagesIndex db) $
               DI.And [U.qOnly K.FieldSource source, Auth.readableAnyArchiveQuery loginM]
       values f = map Browse.showKeyLabel $ sortOn keyOrder $ RDI.getFieldKeys idx f
@@ -629,11 +588,11 @@ serveDeletePage uid = withDeletablePage uid $ \p -> do
 deleteForm :: K.Page -> T.Text -> Maybe T.Text -> T.Text -> Bool -> ActM V.DeleteForm
 deleteForm p hash errorM message filesToo = do
   full <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   admin <- Auth.isAdmin
   cd <- asksK K.contentDir
   let (source, _) = K.pageUID p
-      top = cd FP.</> T.unpack source
+      top = U.sourceDir cd source
       path = K.pageAbsoluteFSPath p
       backlinks = sortOn (textOrder . K.pageTitle) $ RDI.query (K.pagesIndex full) $
                     DI.And [ U.qOnly K.FieldLink (K.pageUID p), Auth.readableAnyArchiveQuery loginM ]
@@ -658,8 +617,8 @@ deleteForm p hash errorM message filesToo = do
 serveDeleteRequest :: K.PageUID -> T.Text -> Maybe T.Text -> Bool -> [T.Text] -> ActM ()
 serveDeleteRequest uid hash messageM filesToo fileUids = withDeletablePage uid $ \p ->
   withEditRequest "" $ do
-    ss <- asksK id
-    loginM <- asksK (K.login . K.requestState)
+    ss <- askState
+    loginM <- askLogin
     result <- liftIO $ Write.deletePage ss loginM messageM uid hash (if filesToo then fileUids else [])
     case result of
       Right () -> do
@@ -667,12 +626,7 @@ serveDeleteRequest uid hash messageM filesToo fileUids = withDeletablePage uid $
         setHeader "Location" "/"
       Left f -> do
         loc <- V.getLocales
-        let (code, reason) = case f of
-              Edit.SaveConflict -> (Net.status409, K.loc_DeleteConflict loc)
-              Edit.SaveNotApplied e -> (Net.status409, T.pack e)
-              Edit.SaveInvalid e -> (Net.status400, T.pack e)
-              Edit.SaveForbidden e -> (Net.status403, T.pack e)
-              Edit.SaveFailed e -> (Net.status500, T.pack e)
+        let (code, reason) = failureAnswer (Net.status409, K.loc_DeleteConflict loc) f
         case f of
           Edit.SaveFailed e -> logMsg L.Error $ T.pack $ "deletion failed: " ++ e
           _ -> return ()
@@ -694,22 +648,10 @@ maxPageLength = 1000000
 withEditRequest :: T.Text -> ActM () -> ActM ()
 withEditRequest text run = do
   same <- sameOrigin
-  if | not same -> do status Net.status403
-                      Scotty.text "forbidden origin"
-     | T.length text > maxPageLength -> do status Net.status413
-                                           Scotty.text "the page is too long"
+  if | not same -> failWith Net.status403 "forbidden origin"
+     | T.length text > maxPageLength -> failWith Net.status413 "the page is too long"
      | otherwise -> run
 
--- | Whether the Origin header of the request, if any (browsers send it with
--- their POST requests), has the host of the request, or the one forwarded by
--- a reverse proxy
-sameOrigin :: ActM Bool
-sameOrigin = do
-  headers <- Wai.requestHeaders <$> request
-  let hosts = mapMaybe (`lookup` headers) ["Host", "X-Forwarded-Host"]
-  return $ case lookup "Origin" headers of
-    Nothing -> True
-    Just o  -> any (\h -> o `elem` ["http://" <> h, "https://" <> h]) hosts
 
 -- | Saves the header and the body of a page sent by its editor (see
 -- 'Kiwi.Edit.editorChange'), when neither has changed since the edition
@@ -722,44 +664,32 @@ sameOrigin = do
 serveSavePage :: K.PageUID -> (T.Text, T.Text) -> (T.Text, T.Text) -> Maybe T.Text -> ActM ()
 serveSavePage uid (meta, metaHash) (body, bodyHash) messageM =
   withEditablePage uid $ \p level -> withEditRequest (meta <> body) $ do
-  ss <- asksK id
-  user <- maybe "" K.loginUser <$> asksK (K.login . K.requestState)
+  ss <- askState
+  user <- askUser
   result <- liftIO $ Write.updatePage ss user messageM p
               (Edit.editorChange level metaHash bodyHash meta body)
   case result of
     Right (_, ignored) -> do
       unless (null ignored) $
         setHeader "Kiwi-Ignored-Keys" $ TL.fromStrict $ T.intercalate ", " ignored
-      Scotty.text $ TL.fromStrict $ Url.pageUIDUrl uid
+      answer $ Url.pageUIDUrl uid
     Left f -> saveFailed f
 
 -- | Answer of the browser editor to a failed save or creation: 403, 409
 -- (the file changed), 400 (with the reason), 500
 saveFailed :: Edit.SaveFailure -> ActM ()
 saveFailed f = case f of
-  Edit.SaveForbidden e -> do
-    status Net.status403
-    Scotty.text $ TL.pack e
-  -- the browser editor sends the whole text: its change always applies
-  Edit.SaveNotApplied e -> do
-    status Net.status409
-    Scotty.text $ TL.pack e
-  Edit.SaveConflict -> do
-    status Net.status409
-    Scotty.text "the page has changed since its edition"
-  Edit.SaveInvalid e -> do
-    status Net.status400
-    Scotty.text $ TL.pack e
   Edit.SaveFailed e -> serveFailure $ T.pack e
+  _ -> uncurry failWith $ failureAnswer (Net.status409, "the page has changed since its edition") f
 
 -- | Runs the action when the user of the request can create a page in this
--- source (see 'Write.canCreateIn'); 404 for an unknown source
+-- source (see 'Auth.canCreateIn'); 404 for an unknown source
 withCreatableSource :: K.SourceName -> ActM () -> ActM ()
 withCreatableSource source run = do
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   if | M.notMember source (K.dbSources db) -> serveNotFound
-     | Write.canCreateIn db loginM source -> run
+     | Auth.canCreateIn db loginM source -> run
      | otherwise -> serveForbidden
 
 -- | Runs the action with the folder (from the top of the source) where the
@@ -772,7 +702,7 @@ withFileFolder :: K.SourceName -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> Ac
 withFileFolder source pageM run = case pageM of
   Just pId -> withEditablePage (source, pId) $ \p _ -> do
     cd <- asksK K.contentDir
-    run $ FP.takeDirectory $ FP.makeRelative (cd FP.</> T.unpack source) (K.pageAbsoluteFSPath p)
+    run $ FP.takeDirectory $ U.pageInSource cd p
   Nothing -> withCreatableSource source $ run Write.inboxFolder
 
 -- | Adds a file sent by the editor of a page (its uid; none for a new page)
@@ -784,27 +714,24 @@ withFileFolder source pageM run = case pageM of
 serveNewFile :: K.SourceName -> Maybe T.Text -> T.Text -> ActM ()
 serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withEditRequest "" $
   case Files.uploadName sentName of
-    Nothing -> do
-      status Net.status400
-      Scotty.text "invalid file name"
+    Nothing -> failWith Net.status400 "invalid file name"
     Just name -> do
       maxSize <- asksK K.maxUploadSize
       headers <- Wai.requestHeaders <$> request
       let declared = lookup Net.hContentLength headers >>= readMaybe . BC.unpack
-          tooLarge = do status Net.status413
-                        Scotty.text "the file is too large"
+          tooLarge = failWith Net.status413 "the file is too large"
       if maybe False (> maxSize) declared then tooLarge else do
         next <- Scotty.bodyReader
         cd <- asksK K.contentDir
-        let folder = cd FP.</> T.unpack source FP.</> dir
+        let folder = U.sourceDir cd source FP.</> dir
         -- INBOX may not exist yet
         liftIO $ D.createDirectoryIfMissing True folder
         tmpM <- liftIO $ Write.receiveFile folder maxSize next
         case tmpM of
           Nothing -> tooLarge
           Just tmp -> do
-            ss <- asksK id
-            user <- maybe "" K.loginUser <$> asksK (K.login . K.requestState)
+            ss <- askState
+            user <- askUser
             result <- liftIO $ Write.addFile ss user source dir name tmp
             case result of
               Right (uid, rel) -> Scotty.json $ A.object
@@ -818,18 +745,18 @@ serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withE
 -- 409 otherwise), with the right to send files from this editor
 serveDeleteFile :: K.SourceName -> T.Text -> Maybe T.Text -> ActM ()
 serveDeleteFile source uid pageM = withFileFolder source pageM $ \_ -> withEditRequest "" $ do
-  ss <- asksK id
-  user <- maybe "" K.loginUser <$> asksK (K.login . K.requestState)
+  ss <- askState
+  user <- askUser
   result <- liftIO $ Write.deleteFile ss user source uid
-  either saveFailed (const $ Scotty.text "") result
+  either saveFailed (const $ answer "") result
 
 -- | The sources where the user can create a page, each one a link to its
 -- form (see 'serveNewPage'); 401 or 403 when there is none
 serveNewPageSources :: ActM ()
 serveNewPageSources = do
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
-  case Write.creatableSources db loginM of
+  loginM <- askLogin
+  case Auth.creatableSources db loginM of
     [] -> serveForbidden
     sources -> V.renderNewPageSources sources >>= html
 
@@ -842,7 +769,7 @@ serveNewPage source = withCreatableSource source $ do
   vocabulary <- metaVocabulary source admin
   db <- getDB
   cd <- asksK K.contentDir
-  let auto = maybe True K.scAutoLocation $ find ((== source) . K.scSourceName) (K.sourcesConfig db)
+  let auto = maybe True K.scAutoLocation $ K.sourceConfig (K.sourcesConfig db) source
       folders = sortOn textOrder $ map T.pack $ Write.sourceFolders cd db source
       place = if admin then Just (V.NewPlace folders auto) else Nothing
   r <- V.renderNewPage source place "title: " vocabulary
@@ -862,21 +789,18 @@ serveCreatePage source folderM nameM messageM meta body =
   withCreatableSource source $ withEditRequest (meta <> body) $ do
   cmc <- K.customMetaConfig <$> getDB
   case Edit.metaText meta >>= \m -> (,) m <$> parseHeader cmc m of
-    Left e -> do
-      status Net.status400
-      Scotty.text $ TL.pack e
-    Right (_, header) | maybe True (T.null . T.strip) (K.metaTitle header) -> do
-      status Net.status400
-      Scotty.text "a new page needs a title"
+    Left e -> failWith Net.status400 (T.pack e)
+    Right (_, header) | maybe True (T.null . T.strip) (K.metaTitle header) ->
+      failWith Net.status400 "a new page needs a title"
     Right (meta', _) -> do
-      ss <- asksK id
-      loginM <- asksK (K.login . K.requestState)
+      ss <- askState
+      loginM <- askLogin
       admin <- Auth.isAdmin
       let placement = if admin || isJust folderM || isJust nameM
                         then Write.AdminPlaced folderM nameM else Write.KiwiPlaced
       result <- liftIO $ Write.createPage ss loginM messageM source placement (Edit.joinFile meta' body)
       case result of
-        Right (uid, _) -> Scotty.text $ TL.fromStrict $ Url.pageUIDUrl uid
+        Right (uid, _) -> answer $ Url.pageUIDUrl uid
         Left f -> saveFailed f
 
 -- | The folder where kiwi would file a new page of this source, from the
@@ -887,15 +811,13 @@ serveSuggestPath source meta body =
   withCreatableSource source $ withEditRequest (meta <> body) $ do
   admin <- Auth.isAdmin
   if not admin then serveForbidden else do
-    ss <- asksK id
+    ss <- askState
     folderE <- case Edit.metaText meta of
       Left e -> return (Left e)
       Right meta' -> liftIO $ Write.suggestFolder ss source (Edit.joinFile meta' body)
     case folderE of
-      Left e -> do
-        status Net.status400
-        Scotty.text $ TL.pack e
-      Right folder -> Scotty.text $ TL.pack folder
+      Left e -> failWith Net.status400 (T.pack e)
+      Right folder -> answer $ T.pack folder
 
 -- | Preview of a body sent by the editor of a page, as the body of the page
 -- (its links in its source), or by the form of a new page of a source
@@ -911,9 +833,7 @@ servePreview (source, pId) sent
     preview toDoc = do
       db <- getRestrictedDB
       case toDoc db sent of
-        Left e -> do
-          status Net.status400
-          Scotty.text $ TL.pack e
+        Left e -> failWith Net.status400 (T.pack e)
         Right doc -> html $ V.renderPreview (fmap K.pageSummary . findPage db) doc
 
 serveLogin :: ActM ()
@@ -962,12 +882,6 @@ logUserOut = do
       redirect "/"
 
 
-logMsg :: L.LogLevel -> T.Text -> ActM ()
-logMsg level msg = do
-  logger <- asksK K.logger
-  liftIO $ logger level msg
-
-
 -- | A file of a source that is not a page, by its uid (see "Kiwi.Files"):
 -- only when a page that the user can read links it (archives included), 404
 -- when no page links it, 401 or 403 otherwise (see 'serveForbidden'). Its
@@ -979,7 +893,7 @@ serveFile source uid = do
   let key = (source, uid)
       linked q = RDI.query (K.pagesIndex q) . DI.And . (U.qOnly K.FieldFile key :)
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   case M.lookup key (K.sourceFiles db) of
     Nothing -> serveNotFound
     Just relPath
@@ -1028,173 +942,3 @@ serveFile source uid = do
       let ascii = T.map (\c -> if c < ' ' || c > '~' || c == '"' || c == '\\' then '_' else c) name
       in T.concat [ "inline; filename=\"", ascii, "\"; filename*=UTF-8''"
                   , Url.urlEncodeText name ]
-
-
-serveNotFound :: ActM ()
-serveNotFound = do
-  r <- V.renderNotFound
-  status Net.status404
-  html r
-
-
-serveBadRequest :: T.Text -> ActM ()
-serveBadRequest err = do
-  r <- V.renderBadRequest err
-  status Net.status400
-  html r
-
-
--- | Answer to an exception of an action (the default handler of the routes).
--- A parameter of the request that is missing or can not be read is an error
--- of the client (400). Anything else is an error of the server (500): it is
--- logged, and not detailed on the page.
-serveError :: SomeException -> ActM ()
-serveError e = case fromException e of
-  Just (PathParameterNotFound k) -> missing k
-  Just (QueryParameterNotFound k) -> missing k
-  Just (FormFieldNotFound k) -> missing k
-  Just (FailedToParseParameter k _ _) -> serveBadRequest $ "invalid value for " <> k
-  _ -> serveFailure $ tshow e
-  where missing k = serveBadRequest $ "missing parameter: " <> k
-
--- | An error of the server (500): it is logged, and not detailed on the page
-serveFailure :: T.Text -> ActM ()
-serveFailure e = do
-  logMsg L.Error $ "request failed: " <> Auth.sanitizeLogText e
-  r <- V.renderServerError
-  status Net.status500
-  html r
-
-
--- | 403 for a logged in user without the right, 401 for an anonymous one,
--- who may have it once logged in
-serveForbidden :: ActM ()
-serveForbidden = do
-  loginM <- asksK (K.login . K.requestState)
-  r <- V.renderForbidden
-  status $ if isJust loginM then Net.status403 else Net.status401
-  html r
-
-
-findPage :: K.PagesDB -> K.PageUID -> Maybe K.Page
-findPage db pgId = RDI.findDoc (K.pagesIndex db) pgId
-
--- | The page of this uid, as its file is now (see 'Write.freshPage'): the
--- pages read after it (by 'getDB') are those of the reload, if any
-findFreshPage :: K.PageUID -> ActM (Maybe K.Page)
-findFreshPage pgId = do
-  db <- getDB
-  case findPage db pgId of
-    Nothing -> return Nothing
-    Just p -> do
-      ss <- asksK id
-      liftIO $ Write.freshPage ss p
-
-
--- | Set login from session cookie, if the session exists, has not expired,
--- and its account still exists (with the current groups of the account)
-withLogin :: ActM a -> ActM a
-withLogin run = do
-  login' <- Auth.requestLogin
-  local (setLogin login') run
-  where
-    setLogin l ss = ss { K.requestState = (K.requestState ss) { K.login = l } }
-
-
--- | Set the navigation context from the parameters of the URL (see
--- 'Url.contextParams'), so that each browser tab keeps its own. Unknown sources
--- are ignored, and "archive" can only be "yes".
-withContext :: ActM () -> ActM ()
-withContext run = do
-  params <- queryParams
-  db <- getDB
-  let known = RDI.getFieldKeys (K.pagesIndex db) K.FieldSource
-      sources = S.fromList [ s | ("source", s) <- params, K.KeyText s `elem` known ]
-  case [ v | ("archive", v) <- params ] of
-    vs | all (== "yes") vs ->
-           local (\ss -> ss { K.requestState = (K.requestState ss)
-                               { K.context = K.Context sources (not $ null vs) } }) run
-    _ -> serveBadRequest "invalid value for archive"
-
-
--- | Maximum number of ETags kept: beyond it, they are all forgotten
-maxETags :: Int
-maxETags = 10000
-
--- | Key of the ETag of the request: its reader, and its URL
-etagKey :: ActM (Maybe (T.Text, [T.Text]), BS.ByteString)
-etagKey = do
-  req <- request
-  loginM <- asksK (K.login . K.requestState)
-  return ( (\l -> (K.loginUser l, K.loginGroups l)) <$> loginM
-         , Wai.rawPathInfo req <> Wai.rawQueryString req )
-
--- | Runs the action, unless the browser already has its page: when the
--- request has the ETag kept for it by 'htmlETag', and the pages have not
--- been loaded again since, the answer is 304 without rendering anything. A
--- reload makes every ETag obsolete, since a page also depends on the other
--- ones (backlinks, broken links, lists). Must be run inside 'withLogin'.
-withETag :: ActM () -> ActM ()
-withETag run = do
-  key <- etagKey
-  sent <- lookup Net.hIfNoneMatch . Wai.requestHeaders <$> request
-  known <- liftIO . fmap (M.lookup key) . readMVar =<< asksK K.etags
-  gen <- K.dbGeneration <$> getDB
-  case (sent, known) of
-    (Just t, Just (g, etag)) | g == gen && t == etag -> do
-      etagHeaders etag
-      status Net.status304
-    _ -> run
-
--- | Sends the page, rendered from the given pages, with an ETag that is kept
--- for 'withETag'
-htmlETag :: K.PagesDB -> TL.Text -> ActM ()
-htmlETag db r = do
-  key <- etagKey
-  let etag = BS.concat [ "W/\"", TE.encodeUtf8 $ tshow $
-                                 hashlazy @SHA1 (TLE.encodeUtf8 r), "\"" ]
-      keep m = M.insert key (K.dbGeneration db, etag) $
-               if M.size m >= maxETags then M.empty else m
-  ref <- asksK K.etags
-  liftIO $ modifyMVar_ ref $ \m -> return $! keep m
-  etagHeaders etag
-  html r
-
--- | The browser keeps the page, and checks its ETag at each use
-etagHeaders :: BS.ByteString -> ActM ()
-etagHeaders etag = do
-  setHeader "ETag" $ TL.fromStrict $ TE.decodeUtf8 etag
-  setHeader "Cache-Control" "private, no-cache"
-
-
-ifAdmin :: ActM () -> ActM ()
-ifAdmin a = withLogin $ do
-  adm <- Auth.isAdmin
-  if adm then a
-    else serveForbidden
-
-
--- | The pages related to a page (see "Kiwi.Related"), among the pages of the
--- index (restricted, see 'getRestrictedDB') in the sources of the context,
--- the given ones left out
-relatedOf :: K.PagesDB -> ActM (S.Set K.PageUID -> K.Page -> [K.Page])
-relatedOf db = do
-  ctxSources <- asksK (K.contextSources . K.context . K.requestState)
-  let kept excluded uid = not (S.member uid excluded)
-                          && (S.null ctxSources || S.member (fst uid) ctxSources)
-  return $ \excluded -> Related.relatedPages (K.customMetaConfig db) (K.pagesIndex db) (kept excluded)
-
--- | The pages the user can read, archived or not according to the context
-getRestrictedDB :: ActM K.PagesDB
-getRestrictedDB = do
-  db <- getDB
-  loginM <- asksK (K.login . K.requestState)
-  archive <- asksK (K.contextArchive . K.context . K.requestState)
-  return db { K.pagesIndex = RDI.narrow (K.pagesIndex db) (Auth.readableQuery loginM archive) }
-
--- | Whether the user can read archived pages
-hasArchives :: ActM Bool
-hasArchives = do
-  db <- getDB
-  loginM <- asksK (K.login . K.requestState)
-  return $ not $ S.null $ RDI.queryIdSet (K.pagesIndex db) (Auth.readableQuery loginM True)

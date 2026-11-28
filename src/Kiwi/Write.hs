@@ -12,8 +12,6 @@ module Kiwi.Write
   , suggestFolder
   , sourceFolders
   , inboxFolder
-  , creatableSources
-  , canCreateIn
   , deletePage
   , orphanFiles
   , receiveFile
@@ -28,9 +26,9 @@ import           Control.Concurrent.MVar (withMVar)
 import           Control.Exception (IOException, bracketOnError, try)
 import           Control.Monad (foldM, forM, forM_, unless, when)
 import           Control.Monad.Except (ExceptT (..), liftEither, runExceptT, throwError, withExceptT)
-import qualified Crypto.Random as CR
 import           Data.Bifunctor (first)
 import           Data.Containers.ListUtils (nubOrd)
+import           Data.Either (isLeft)
 import qualified Data.List as L
 import           Data.Maybe (fromMaybe, isJust)
 import           Control.Monad.IO.Class (liftIO)
@@ -52,7 +50,7 @@ import qualified Kiwi.Git as Git
 import qualified Kiwi.Keywords as Keywords
 import qualified Kiwi.Log as L
 import qualified Kiwi.PagesDB as DB
-import           Kiwi.Meta (clearMeta, sourceMeta, splitPage, uidFromBytes, writeHeader, writePage)
+import           Kiwi.Meta (clearMeta, freshUid, randomUid, splitPage, writeHeader, writePage)
 import qualified Kiwi.MetaScript as MS
 import           Kiwi.Pandoc (Loaded (..), checkPageText, pageFromText)
 import qualified Kiwi.Related as Related
@@ -109,19 +107,18 @@ freshPage ss p = do
 -- the change tells (see 'Edit.Change').
 updatePage :: ServerState -> T.Text -> Maybe T.Text -> Page -> Edit.Change a ->
               IO (Either Edit.SaveFailure (T.Text, a))
-updatePage ss user messageM p change = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
+updatePage ss user messageM p change = underLock ss $ \db -> do
   let path = pageAbsoluteFSPath p
       uid = pageUID p
-  db <- liftIO $ readIORef (pagesDB ss)
   writableSource db (fst uid)
   file <- withExceptT Edit.SaveFailed $ ExceptT $ readPageFile path
   (text, r) <- liftEither $ Edit.checkSave (contentDir ss) db change path file
   preCommit ss (fst uid) (pageMessage ss "Pre-update commit of " uid Nothing) [path]
-  withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $
+  io $
     Edit.writePageFile path text
   liftIO $ do
     logger ss L.Info $ T.pack $ concat [ "page saved by ", T.unpack user, ": ", path ]
-    commitPaths ss (fst uid) (user <> " via Kiwi") (pageMessage ss "Edit " uid messageM) [path]
+    commitAs ss user (fst uid) (pageMessage ss "Edit " uid messageM) [path]
     DB.reloadPages ss
   return (text, r)
 
@@ -153,13 +150,12 @@ kiwiFolder contentDir' db source p
   | otherwise = fromMaybe inboxFolder $ Related.newPageFolder cmc idx folderOf p'
   where
     cmc = customMetaConfig db
-    auto = maybe True scAutoLocation $ L.find ((== source) . scSourceName) (sourcesConfig db)
+    auto = maybe True scAutoLocation $ sourceConfig (sourcesConfig db) source
     idx = RDI.narrow (pagesIndex db) (U.qOnly FieldSource source)
-    top = contentDir' FP.</> T.unpack source
     keywords = Keywords.newPageKeywords (dbKeywordsState db) (RDI.cardinal $ pagesIndex db) p
     p' = Related.withKeywords cmc (RDI.docFieldKeys idx) keywords p
     folderOf q =
-      case FP.splitDirectories (FP.takeDirectory (FP.makeRelative top (pageAbsoluteFSPath q))) of
+      case FP.splitDirectories (FP.takeDirectory (U.pageInSource contentDir' q)) of
         d : _ | d `elem` [".", inboxFolder] || pageArchive q -> Nothing
         segs -> Just (FP.joinPath segs)
 
@@ -169,17 +165,16 @@ sourceFolders :: FilePath -> PagesDB -> SourceName -> [FilePath]
 sourceFolders contentDir' db source = S.toList $ S.fromList
   [ FP.joinPath (take n segs)
   | p <- RDI.documentsList (RDI.narrow (pagesIndex db) (U.qOnly FieldSource source))
-  , let segs = FP.splitDirectories $ FP.takeDirectory $ FP.makeRelative top (pageAbsoluteFSPath p)
+  , let segs = FP.splitDirectories $ FP.takeDirectory $ U.pageInSource contentDir' p
   , segs /= ["."], n <- [1 .. length segs] ]
-  where top = contentDir' FP.</> T.unpack source
 
 -- | The page of the text of a new page of a source (header and content),
 -- over the defaults of the config and of the source, before it is written
 newPage :: ServerState -> PagesDB -> SourceName -> T.Text -> IO (Either String Page)
 newPage ss db source text = do
   now <- Time.getCurrentTime
-  let scM = L.find ((== source) . scSourceName) (sourcesConfig db)
-      path = contentDir ss FP.</> T.unpack source FP.</> "new page.md"
+  let scM = sourceConfig (sourcesConfig db) source
+      path = U.sourceDir (contentDir ss) source FP.</> "new page.md"
   return $ loadedPage <$> pageFromText path now text source (defaultMeta db) (customMetaConfig db) scM
 
 -- | The folder (from the top of the source) where kiwi would file a new
@@ -207,8 +202,7 @@ suggestFolder ss source text = do
 -- and the path of its file, from the top of the source.
 createPage :: ServerState -> Maybe Login -> Maybe T.Text -> SourceName -> Placement -> T.Text ->
               IO (Either Edit.SaveFailure (PageUID, FilePath))
-createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
-  db <- liftIO $ readIORef (pagesDB ss)
+createPage ss loginM messageM source placement sent = underLock ss $ \db -> do
   let cmc = customMetaConfig db
       admin = Auth.loginIsAdmin loginM
       user = maybe "" loginUser loginM
@@ -239,18 +233,18 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
             throwError $ Edit.SaveInvalid $ "invalid path " ++ rel
           return rel
   path <- liftIO $ freePath (top FP.</> rel)
-  withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $ do
+  io $ do
     D.createDirectoryIfMissing True (FP.takeDirectory path)
     Edit.writeNewPageFile path text
   liftIO $ do
     logger ss L.Info $ T.pack $ concat [ "page created by ", T.unpack user, ": ", path ]
     moved <- followingFiles db (FP.takeDirectory $ FP.makeRelative top path) p
-    commitPaths ss source (user <> " via Kiwi") (pageMessage ss "Create " (source, uid) messageM)
+    commitAs ss user source (pageMessage ss "Create " (source, uid) messageM)
       (path : concat [ [top FP.</> old, top FP.</> new] | (old, new) <- moved ])
     DB.reloadPages ss
   return ((source, uid), FP.makeRelative top path)
   where
-    top = contentDir ss FP.</> T.unpack source
+    top = U.sourceDir (contentDir ss) source
     -- the files that follow a new page into its folder (from the top of the
     -- source, "." for the top): those that it links, in INBOX, that no other
     -- page links (the files sent by the form of a new page), under the same
@@ -272,9 +266,7 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
                                , null $ RDI.query (pagesIndex db) (U.qOnly FieldFile (source, u)) ]
     -- a name given with the extension of a page
     withoutExt n = if FP.takeExtension n `elem` [".md", ".markdown"] then FP.dropExtension n else n
-    newUid db = do
-      u <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
-      if isJust (RDI.findDoc (pagesIndex db) (source, u)) then newUid db else return u
+    newUid db = freshUid (\u -> isJust (RDI.findDoc (pagesIndex db) (source, u)))
     -- the first name not taken: NAME.md, NAME (2).md...
     freePath base = go (1 :: Int)
       where go n = do
@@ -282,21 +274,6 @@ createPage ss loginM messageM source placement sent = withMVar (pagesDBLock ss) 
               taken <- (||) <$> D.doesPathExist p <*> D.doesPathExist (p FP.-<.> "markdown")
               if taken then go (n + 1) else return p
 
--- | The sources where the user can create a page (see 'canCreateIn')
-creatableSources :: PagesDB -> Maybe Login -> [T.Text]
-creatableSources db loginM = filter (canCreateIn db loginM) (M.keys $ dbSources db)
-
--- | Whether the user can create a page in this source: when kiwi writes in
--- the source (see 'SourceMode'), and a page without header would get there
--- an access (default of the config and of the source) that gives the user
--- the write right; every source where kiwi writes for the admins (see
--- 'createPage', which checks the access of the page created)
-canCreateIn :: PagesDB -> Maybe Login -> SourceName -> Bool
-canCreateIn db loginM source =
-  U.isWritableSource db source &&
-  Auth.accessLevel loginM (fromMaybe [] $ metaAccess $ sourceMeta scM (defaultMeta db))
-    >= Just AccessWrite
-  where scM = L.find ((== source) . scSourceName) (sourcesConfig db)
 
 -- | Deletes the file of a page for a user with the admin right on the page,
 -- when it has not changed since it was read (this hash), with the files of
@@ -313,14 +290,13 @@ canCreateIn db loginM source =
 deletePage :: ServerState -> Maybe Login -> Maybe T.Text -> PageUID -> T.Text -> [T.Text] ->
               IO (Either Edit.SaveFailure ())
 deletePage ss loginM messageM uid@(source, pId) hash fileUids =
-  withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
-    db <- liftIO $ readIORef (pagesDB ss)
+  underLock ss $ \db -> do
     writableSource db source
     p <- maybe (throwError Edit.SaveConflict) return $ RDI.findDoc (pagesIndex db) uid
     unless (Auth.pageAccessLevel db loginM p >= Just AccessAdmin) $
       throwError $ Edit.SaveForbidden "the account can not delete this page"
     let path = pageAbsoluteFSPath p
-        top = contentDir ss FP.</> T.unpack source
+        top = U.sourceDir (contentDir ss) source
         orphans = M.fromList (orphanFiles db p)
     (bytes, _) <- withExceptT Edit.SaveFailed $ ExceptT $ readPageFile path
     when (Edit.fileHash bytes /= hash) $ throwError Edit.SaveConflict
@@ -335,11 +311,11 @@ deletePage ss loginM messageM uid@(source, pId) hash fileUids =
     (removed, failure) <- liftIO $ removeAll (files ++ [path])
     liftIO $ do
       forM_ removed $ \f -> logger ss L.Info $ T.pack $ concat [ "deleted by ", T.unpack user, ": ", f ]
-      let message = commitMessage (T.concat ["Delete ", ref, " ", pageTitle p, " (kiwi ", kiwiName ss, ")"])
+      let message = commitMessage (kiwiLine ss $ T.concat ["Delete ", ref, " ", pageTitle p])
                                   messageM <>
                     T.concat [ "\n\nFiles deleted:\n" <> T.unlines [ "- " <> T.pack (rel f) | f <- deletedFiles ]
                              | let deletedFiles = filter (/= path) removed, not (null deletedFiles) ]
-      unless (null removed) $ commitPaths ss source (user <> " via Kiwi") message removed
+      unless (null removed) $ commitAs ss user source message removed
       DB.reloadPages ss
     maybe (return ()) (throwError . Edit.SaveFailed) failure
   where
@@ -366,7 +342,7 @@ orphanFiles db p =
 -- removed on an exception (a client gone…), which goes on.
 receiveFile :: FilePath -> Integer -> IO BS.ByteString -> IO (Maybe FilePath)
 receiveFile dir maxSize next = do
-  suffix <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
+  suffix <- randomUid
   let tmp = dir FP.</> ("_kiwi-upload-" ++ T.unpack suffix)
       copy h n = do
         chunk <- next
@@ -389,31 +365,28 @@ receiveFile dir maxSize next = do
 -- uid of the file and its path from the top of the source.
 addFile :: ServerState -> T.Text -> SourceName -> FilePath -> FilePath -> FilePath ->
            IO (Either Edit.SaveFailure (T.Text, FilePath))
-addFile ss user source dir name tmp = withMVar (pagesDBLock ss) $ \_ -> do
-  r <- runExceptT $ do
-    db <- liftIO $ readIORef (pagesDB ss)
+addFile ss user source dir name tmp = do
+  r <- underLock ss $ \db -> do
     writableSource db source
     (uid, rel) <- liftIO $ newName db
-    withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $
+    io $
       D.renameFile tmp (top FP.</> rel)
     liftIO $ do
       logger ss L.Info $ T.pack $ concat [ "file added by ", T.unpack user, ": ", top FP.</> rel ]
-      commitPaths ss source (user <> " via Kiwi")
-        (commitMessage (T.concat [ "Add file ", source, ":", uid, " ", T.pack name
-                                 , " (kiwi ", kiwiName ss, ")" ]) Nothing)
+      commitAs ss user source (kiwiLine ss $ T.concat ["Add file ", source, ":", uid, " ", T.pack name])
         [top FP.</> rel]
       changeFiles ss (M.insert (source, uid) rel)
     return (uid, rel)
-  either (const $ () <$ (try (D.removeFile tmp) :: IO (Either IOException ()))) (const $ return ()) r
+  when (isLeft r) $ U.removeQuietly tmp
   return r
   where
-    top = contentDir ss FP.</> T.unpack source
+    top = U.sourceDir (contentDir ss) source
     -- a uid of no file of the source, and a free path
     newName db = do
-      u <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
+      u <- freshUid (\u -> M.member (source, u) (sourceFiles db))
       let rel = FP.normalise $ dir FP.</> Files.withFileUid (T.unpack u) name
       taken <- D.doesPathExist (top FP.</> rel)
-      if taken || M.member (source, u) (sourceFiles db) then newName db else return (u, rel)
+      if taken then newName db else return (u, rel)
 
 -- | Deletes a file of a source for a user (login) whose right the caller
 -- checked, when no page links it (index of all the pages: 'SaveNotApplied'
@@ -421,21 +394,18 @@ addFile ss user source dir name tmp = withMVar (pagesDBLock ss) $ \_ -> do
 -- where kiwi writes (see 'SourceMode'). The deletion is committed by the user
 -- (a failure is only logged). All of it holds the lock of the reloads.
 deleteFile :: ServerState -> T.Text -> SourceName -> T.Text -> IO (Either Edit.SaveFailure ())
-deleteFile ss user source uid = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
-  db <- liftIO $ readIORef (pagesDB ss)
+deleteFile ss user source uid = underLock ss $ \db -> do
   writableSource db source
   rel <- maybe (throwError $ Edit.SaveNotApplied "no file of this uid") return $
            M.lookup (source, uid) (sourceFiles db)
   unless (null $ RDI.query (pagesIndex db) (U.qOnly FieldFile (source, uid))) $
     throwError $ Edit.SaveNotApplied "a page links this file"
-  let path = contentDir ss FP.</> T.unpack source FP.</> rel
-  withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $ D.removeFile path
+  let path = U.sourceDir (contentDir ss) source FP.</> rel
+  io $ D.removeFile path
   liftIO $ do
     logger ss L.Info $ T.pack $ concat [ "file deleted by ", T.unpack user, ": ", path ]
-    commitPaths ss source (user <> " via Kiwi")
-      (commitMessage (T.concat [ "Delete file ", source, ":", uid, " "
-                               , T.pack (Files.servedName $ FP.takeFileName rel)
-                               , " (kiwi ", kiwiName ss, ")" ]) Nothing)
+    commitAs ss user source
+      (kiwiLine ss $ T.concat ["Delete file ", source, ":", uid, " ", T.pack (Files.servedName $ FP.takeFileName rel)])
       [path]
     changeFiles ss (M.delete (source, uid))
 
@@ -461,8 +431,7 @@ changeFiles ss f = atomicModifyIORef' (pagesDB ss) $ \db ->
 -- the user could not change (to prepare a script that an admin applies).
 runMetaScript :: ServerState -> Maybe Login -> Maybe T.Text -> Bool -> [MS.Command] ->
                  IO (Either Edit.SaveFailure ScriptRun)
-runMetaScript ss loginM messageM check cmds = withMVar (pagesDBLock ss) $ \_ -> runExceptT $ do
-  db <- liftIO $ readIORef (pagesDB ss)
+runMetaScript ss loginM messageM check cmds = underLock ss $ \db -> do
   let cmc = customMetaConfig db
       readable = RDI.query (pagesIndex db) (Auth.readableAnyArchiveQuery loginM)
       byUid = M.fromList [ (pageUID p, p) | p <- readable ]
@@ -543,21 +512,18 @@ runMetaScript ss loginM messageM check cmds = withMVar (pagesDBLock ss) $ \_ -> 
   unless (check || null changed) $ do
     let changedSources = T.intercalate ", " $ U.nubSort $ map (fst . pageUID . fst) changed
         count = U.countText (length changed) "page"
-        message = commitMessage (T.concat [ "Metadata of ", changedSources, ": ", count
-                                          , " (kiwi ", kiwiName ss, ")" ]) messageM
+        message = commitMessage (kiwiLine ss $ T.concat ["Metadata of ", changedSources, ": ", count]) messageM
                   <> "\n\n" <> T.unlines (MS.scriptText cmds)
-        bySource = M.toList $ M.fromListWith (flip (++))
-                     [ (fst (pageUID p), [pageAbsoluteFSPath p]) | (p, _) <- changed ]
+        bySource = M.toList $ U.groupMap [ (fst (pageUID p), pageAbsoluteFSPath p) | (p, _) <- changed ]
     forM_ bySource $ writableSource db . fst
     forM_ bySource $ \(source, ps) ->
-      preCommit ss source (T.concat [ "Pre-update commit of ", U.countText (length ps) "page"
-                                    , " (kiwi ", kiwiName ss, ")" ]) ps
+      preCommit ss source (kiwiLine ss $ "Pre-update commit of " <> U.countText (length ps) "page") ps
     forM_ changed $ \(p, text) ->
-      withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) $ ExceptT $ try $
+      io $
         Edit.writePageFile (pageAbsoluteFSPath p) text
     liftIO $ do
       logger ss L.Info $ T.concat [ "metadata of ", count, " changed by ", user, " in ", changedSources ]
-      forM_ bySource $ \(source, ps) -> commitPaths ss source (user <> " via Kiwi") message ps
+      forM_ bySource $ \(source, ps) -> commitAs ss user source message ps
       DB.reloadPages ss
   return ScriptRun { runChanged = length changed
                    , runCommands = reverse done
@@ -608,18 +574,19 @@ writableSource db source = unless (U.isWritableSource db source) $ throwError $
 -- write.
 preCommit :: ServerState -> SourceName -> T.Text -> [FilePath] -> ExceptT Edit.SaveFailure IO ()
 preCommit ss source message paths =
-  liftIO (Git.commitFiles (contentDir ss FP.</> T.unpack source) paths "Kiwi" message) >>= \case
+  liftIO (Git.commitFiles (U.sourceDir (contentDir ss) source) paths "Kiwi" message) >>= \case
     Left e -> do
       liftIO $ logger ss L.Warn $ T.pack $ "files not committed before their write: " ++ e
       throwError $ Edit.SaveFailed $ "the files could not be committed before their write: " ++ e
     Right committed -> liftIO $ forM_ committed $ \f ->
       logger ss L.Info $ T.pack $ "pre-update commit: " ++ f
 
--- | Commits these files of a source, written by kiwi, with this author and
--- message (see 'Git.commitFiles'); the commit and the failure are logged
-commitPaths :: ServerState -> SourceName -> T.Text -> T.Text -> [FilePath] -> IO ()
-commitPaths ss source author message paths =
-  Git.commitFiles (contentDir ss FP.</> T.unpack source) paths author message >>= \case
+-- | Commits these files of a source, written by kiwi for a user (author
+-- "LOGIN via Kiwi"), with this message (see 'Git.commitFiles'); the commit
+-- and its failure are logged
+commitAs :: ServerState -> T.Text -> SourceName -> T.Text -> [FilePath] -> IO ()
+commitAs ss user source message paths =
+  Git.commitFiles (U.sourceDir (contentDir ss) source) paths (user <> " via Kiwi") message >>= \case
     Left e -> logger ss L.Warn $ T.pack $ "files not committed: " ++ e
     Right committed -> forM_ committed $ \f -> logger ss L.Info $ T.pack $ "committed: " ++ f
 
@@ -633,5 +600,19 @@ commitMessage line messageM = case T.strip . T.take 2000 . T.filter (/= '\r') <$
 -- | Message of the commit of a page: "PREFIX SOURCE:ID (kiwi NAME)",
 -- followed by the message of the user, if any (see 'commitMessage')
 pageMessage :: ServerState -> T.Text -> PageUID -> Maybe T.Text -> T.Text
-pageMessage ss prefix (source, pid) =
-  commitMessage (T.concat [ prefix, source, ":", pid, " (kiwi ", kiwiName ss, ")" ])
+pageMessage ss prefix (source, pid) = commitMessage (kiwiLine ss $ T.concat [prefix, source, ":", pid])
+
+-- | The first line of a commit of kiwi: what it does, and the kiwi
+-- ("... (kiwi NAME)")
+kiwiLine :: ServerState -> T.Text -> T.Text
+kiwiLine ss what = T.concat [what, " (kiwi ", kiwiName ss, ")"]
+
+-- | Runs a write under the lock of the reloads, on the pages as they are
+-- then: its failure, or its result
+underLock :: ServerState -> (PagesDB -> ExceptT Edit.SaveFailure IO a) -> IO (Either Edit.SaveFailure a)
+underLock ss write = withMVar (pagesDBLock ss) $ \_ ->
+  runExceptT (liftIO (readIORef (pagesDB ss)) >>= write)
+
+-- | A step of a write in IO: its exception is a failure of the server
+io :: IO a -> ExceptT Edit.SaveFailure IO a
+io = withExceptT (\e -> Edit.SaveFailed $ show (e :: IOException)) . ExceptT . try

@@ -53,8 +53,8 @@ import qualified Kiwi.Auth as Auth
 import qualified Kiwi.Browse as Browse
 import           Kiwi.Tags (prettyTag)
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (asksK, escapeChars, getDB, inlinesText, tshow)
-import qualified Kiwi.Write as Write
+import           Kiwi.PlainText (inlinesText)
+import           Kiwi.Utils (asksK, escapeChars, getDB, tshow, askLogin, askContext)
 import           Kiwi.HtmlWriter (PageLookup, writeHtml5)
 import           Kiwi.Pandoc (linksInContext)
 import           Kiwi.Files (isImagePath, servedName)
@@ -75,14 +75,14 @@ data ViewCtx = ViewCtx { ctxLocales :: K.Locales
 
 getViewCtx :: ActM ViewCtx
 getViewCtx = ViewCtx <$> getLocales
-                     <*> (fmap K.loginUser <$> asksK (K.login . K.requestState))
+                     <*> (fmap K.loginUser <$> askLogin)
                      <*> Auth.isAdmin
                      <*> (isJust <$> asksK K.editorCommand)
                      <*> asksK K.tocSetting
-                     <*> asksK (K.context . K.requestState)
+                     <*> askContext
                      <*> pure T.empty
                      <*> pure False
-                     <*> (Write.creatableSources <$> getDB <*> asksK (K.login . K.requestState))
+                     <*> (Auth.creatableSources <$> getDB <*> askLogin)
 
 getLocales :: ActM K.Locales
 getLocales = Loc.locales <$> asksK K.uiLang
@@ -109,7 +109,7 @@ renderView title actions tocDoc content = do
 renderPage :: PageLookup -> K.Page -> Bool -> PD.Pandoc -> [K.Page] -> [K.Page] -> [T.Text] -> ActM TL.Text
 renderPage findPage p canWrite doc backlinks related keywords = do
   loc <- getLocales
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   renderView (K.pageTitle p) (PageActions p canWrite) (Just doc)
              (pageView loc ctx findPage p canWrite doc backlinks related keywords)
 
@@ -191,7 +191,7 @@ renderBrowseAll :: BrowseToggles -> Maybe T.Text -> BrowseMenu -> BrowseFilters 
                    PagesListing -> [K.Page] -> ActM TL.Text
 renderBrowseAll toggles switch menu filters listing pages = do
   loc <- getLocales
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   renderView (K.loc_Tags loc) ReloadAction Nothing $
     browseView loc ctx toggles switch menu filters listing pages
 
@@ -226,7 +226,7 @@ renderDoctor :: [(T.Text, [(FilePath, T.Text)])] -> [(T.Text, [(K.Page, [T.Text]
                 [(T.Text, [(FilePath, T.Text)])] -> ActM TL.Text
 renderDoctor errors broken unlinked = do
   loc <- getLocales
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   renderView (K.loc_Doctor loc) ReloadAction Nothing $ doctorView loc ctx errors broken unlinked
 
 -- | A key of a field on the metadata page

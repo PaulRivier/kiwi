@@ -17,7 +17,7 @@ module Kiwi.Related
   , minVotingPages  -- exported for tests
   ) where
 
-import           Data.List (find, sortOn)
+import           Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (isJust)
 import           Data.Ord (Down (..))
@@ -43,7 +43,7 @@ fieldWeight :: [CustomMetaConfig] -> MetaField -> Maybe Double
 fieldWeight config f = case f of
   FieldKeyword -> Just 3
   FieldTag -> Just 5
-  FieldCustom n -> case find ((== n) . cmcName) config of
+  FieldCustom n -> case customConfig config n of
     Just c | cmcRelating c > 0 -> Just (cmcRelating c)
     _ -> Nothing
   _ -> Nothing

@@ -30,7 +30,9 @@ module Kiwi.Types
   , CollectedFromDoc(..)
   , CustomMetaData(..)
   , CustomMetaConfig(..)
+  , customConfig
   , SourceConfig(..)
+  , sourceConfig
   , SourceMode(..)
   , CustomMetaType(..)
   , parseCustomMetaType
@@ -44,6 +46,11 @@ module Kiwi.Types
   , parseTocSetting
   , Lang(..)
   , parseLang
+  , parseLangSetting
+  , showLangSetting
+  , parseBool
+  , readCustomValue
+  , showCustomValue
   , langCode
   , langName
   , LangSetting(..)
@@ -61,6 +68,7 @@ import           Control.Monad.Reader
 import qualified Data.ByteString as BS
 import           Data.IORef
 import           Data.Ix (Ix)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import           Data.Maybe (mapMaybe)
 import           Data.SearchEngine
@@ -69,6 +77,7 @@ import qualified Data.Text as T
 import qualified Data.Time as Time
 import qualified System.FilePath as FP
 import qualified Text.Pandoc.Definition as PD
+import           Text.Read (readMaybe)
 import           Web.Scotty.Trans
 
 import           Kiwi.Log (Logger)
@@ -338,6 +347,14 @@ data SourceConfig =
                , scAutoLocation :: Bool
                }
 
+-- | The config of a source, when kiwi.ini has a section for it
+sourceConfig :: [SourceConfig] -> SourceName -> Maybe SourceConfig
+sourceConfig configs source = L.find ((== source) . scSourceName) configs
+
+-- | The config of a custom field, by its name
+customConfig :: [CustomMetaConfig] -> T.Text -> Maybe CustomMetaConfig
+customConfig configs name = L.find ((== name) . cmcName) configs
+
 -- | Whether kiwi writes in a source (see 'Kiwi.PagesDB.updatePagesDB'): a
 -- source is read-only when its config says so, or when its folder is not
 -- the top of a git repository; kiwi then writes none of its files
@@ -453,6 +470,49 @@ defaultLangSetting = LangFixed English
 baseLang :: LangSetting -> Lang
 baseLang (LangFixed l) = l
 baseLang (LangAuto l)  = l
+
+-- | Parse a lang field: "french", "auto/french", or "auto" alone, which
+-- falls back to english
+parseLangSetting :: T.Text -> Either String LangSetting
+parseLangSetting t = case map T.strip $ T.splitOn "/" $ T.toLower t of
+  ["auto"]    -> Right $ LangAuto English
+  ["auto", l] -> LangAuto <$> parseLang l
+  [l]         -> LangFixed <$> parseLang l
+  _           -> Left $ "invalid lang \"" ++ T.unpack (T.strip t)
+                        ++ "\", expected LANG, auto or auto/LANG"
+
+-- | yes, true, 1 or no, false, 0, ignoring case
+parseBool :: T.Text -> Maybe Bool
+parseBool b = case T.toLower (T.strip b) of
+  v | v `elem` ["yes", "true", "1"] -> Just True
+    | v `elem` ["no", "false", "0"] -> Just False
+    | otherwise -> Nothing
+
+
+-- | Value of a custom metadata, if it can be read for its type
+readCustomValue :: CustomMetaType -> T.Text -> Maybe DocIndexKey
+readCustomValue t v = case t of
+  CmtText -> Just $ KeyText v
+  CmtInt  -> KeyInt <$> readMaybe (T.unpack v)
+  CmtDate -> KeyDay <$> Time.parseTimeM True Time.defaultTimeLocale "%Y-%-m-%-d"
+                                        (T.unpack v)
+  CmtBool -> KeyBool <$> parseBool v
+
+
+-- | Text of a custom metadata value, read back by 'readCustomValue'
+showCustomValue :: DocIndexKey -> T.Text
+showCustomValue k = case k of
+  KeyText t        -> t
+  KeyInt i         -> T.pack (show i)
+  KeyDay d         -> T.pack $ Time.formatTime Time.defaultTimeLocale "%Y-%m-%d" d
+  KeyBool b        -> if b then "yes" else "no"
+  KeyLang l        -> langName l
+  KeyPairText (a, b) -> a <> ":" <> b
+
+-- | Text of a lang setting, read back by 'parseLangSetting'
+showLangSetting :: LangSetting -> T.Text
+showLangSetting (LangFixed l) = langName l
+showLangSetting (LangAuto l)  = "auto/" <> langName l
 
 -- | Lang name, in lower case (danish … turkish)
 parseLang :: T.Text -> Either String Lang

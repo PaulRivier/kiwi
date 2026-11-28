@@ -94,6 +94,7 @@ library
       Kiwi.Git
       Kiwi.Keywords
       Kiwi.Related
+      Kiwi.Request
       Kiwi.LangDetect
       Kiwi.Locales
       Kiwi.Mcp
@@ -102,7 +103,9 @@ library
       Kiwi.MetaScript
       Kiwi.HtmlWriter
       Kiwi.PagesDB
+      Kiwi.Order
       Kiwi.Pandoc
+      Kiwi.PlainText
       Kiwi.Search
       Kiwi.Server
       Kiwi.Tags

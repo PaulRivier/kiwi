@@ -82,7 +82,7 @@ runServers logLevel cfps = do
   pid <- getProcessID
   let pidFiles = U.nubSort $ map (pidFilePath . fst) confs
   bracket_ (forM_ pidFiles $ \p -> writeFile p (show pid ++ "\n"))
-           (forM_ pidFiles $ \p -> try (D.removeFile p) :: IO (Either IOException ()))
+           (forM_ pidFiles U.removeQuietly)
            (mapConcurrently_ (\(cfp, conf) -> kiwiServer cfp conf logLevel onReload) confs)
 
 
@@ -193,14 +193,14 @@ initKiwiDir d = do
 runAccess :: AccessConfig -> IO ()
 runAccess c = do
   let cfp = accessCfp c
-      accountsFilePath = FP.combine (FP.takeDirectory cfp) "_accounts"
+      accountsFilePath = Auth.accountsFile (FP.takeDirectory cfp)
   cfgExists <- D.doesFileExist cfp
   unless cfgExists $ exitError $ "config file " ++ cfp ++ " does not exist"
   (accounts', refused) <- Auth.loadAccounts accountsFilePath
   -- saving the accounts would remove the lines that are not read
   forM_ (Auth.refusedLinesWarning accountsFilePath refused) $ \w ->
     exitError $ w ++ ". Fix or remove these lines first."
-  let findAccount l = L.find (\a -> accountId a == l) accounts'
+  let findAccount = Auth.findAccount accounts'
       tokensFilePath = Auth.tokensFile (FP.takeDirectory cfp)
       saveTokens tokens = do
         warningM <- Auth.dumpTokens tokens tokensFilePath

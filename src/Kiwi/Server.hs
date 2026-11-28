@@ -35,9 +35,11 @@ import           Text.Printf (printf)
 import           Web.Scotty.Trans
 
 import           Kiwi.Auth (loadAccounts, loadSessions, refusedLinesWarning, reloadAccountsIO)
+import qualified Kiwi.Auth as Auth
 import qualified Kiwi.ConfigFile as Conf
 import           Kiwi.Api
 import           Kiwi.Controller
+import           Kiwi.Request (ifAdmin, serveError, serveNotFound, withContext, withETag, withLogin)
 import qualified Kiwi.Log as L
 import qualified Kiwi.PagesDB as DB
 import           Kiwi.Theme (serveTheme)
@@ -295,7 +297,7 @@ initServerState cfp conf logger' = do
   cfp' <- D.makeAbsolute cfp
   let kiwiDir' = FP.takeDirectory cfp'
   let contentDir' = FP.combine kiwiDir' (Conf.contentDir conf)
-  let accountsFile = FP.combine kiwiDir' "_accounts"
+  let accountsFile = Auth.accountsFile kiwiDir'
   accountsE <- try $ loadAccounts accountsFile
   accounts' <- case accountsE of
     Right (accs, refused) -> do
@@ -308,7 +310,7 @@ initServerState cfp conf logger' = do
   accR <- newIORef accounts'
   accLock <- newMVar ()
   sem <- newQSem 3
-  sess      <- loadSessions $ FP.combine kiwiDir' "_sessions"
+  sess <- loadSessions $ Auth.sessionsFile kiwiDir'
   sessM <- newMVar sess
   db <- DB.updatePagesDB logger' contentDir'
           (DB.emptyPagesDB (Conf.defaultMeta conf)

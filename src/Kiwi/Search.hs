@@ -19,8 +19,7 @@ module Kiwi.Search (
 import Data.Char (generalCategory, GeneralCategory(NonSpacingMark), isAscii,
                   isPunctuation, isSpace, isSymbol)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (find, findIndex, groupBy)
-import Data.Function (on)
+import Data.List (findIndex)
 import Data.Maybe (fromMaybe)
 import Data.Text.Normalize (normalize, NormalizationMode(NFC, NFD))
 
@@ -30,6 +29,7 @@ import qualified Data.Text as T
 import           Text.Stemmer.Snowball as SB
 
 import           Kiwi.Types as K
+import           Kiwi.Utils (groupOn)
 
 
 initPageSearchEngine :: PageSearchEngine
@@ -145,7 +145,7 @@ searchLang defLang configs allSources ctxSources =
     sources | S.null ctxSources = allSources
             | otherwise         = S.toList ctxSources
     sourceLang s = baseLang $ fromMaybe defLang $
-                   find ((== s) . scSourceName) configs >>= scLang
+                   sourceConfig configs s >>= scLang
 
 -- | Excerpt of the content of a page for terms of a query (see 'queryTerms'
 -- and 'searchPages'), as fragments to join with spaces: the words around the
@@ -168,7 +168,7 @@ excerpt terms p =
               findIndex snd (take excerptScan flagged)
       (window, rest) = splitAt (excerptBefore + excerptAfter) $ drop start flagged
       fragments = [ (T.unwords $ map fst g, hit)
-                  | g@((_, hit) : _) <- groupBy ((==) `on` snd) window ]
+                  | (hit, g) <- groupOn snd window ]
   in [ ("…", False) | start > 0 ] ++ fragments ++ [ ("…", False) | not (null rest) ]
   where
     chunksOf n xs = case splitAt n xs of

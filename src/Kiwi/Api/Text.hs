@@ -30,7 +30,8 @@ import           Kiwi.HtmlWriter (lineKey)
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
 import           Kiwi.Types
-import           Kiwi.Utils (inlinesText, showCustomValue, tshow, countText)
+import           Kiwi.PlainText (inlinesText)
+import           Kiwi.Utils (countText, pageInSource, tshow)
 
 
 -- | A page in the answers: SOURCE/UID
@@ -45,10 +46,6 @@ tagText = Tags.prettyTag
 dayText :: Time.UTCTime -> T.Text
 dayText = tshow . Time.utctDay
 
--- | Path of the file of a page from the top of its source
-sourcePath :: FP.FilePath -> Page -> T.Text
-sourcePath contentDir' p =
-  T.pack $ FP.makeRelative (contentDir' FP.</> T.unpack (fst $ pageUID p)) (pageAbsoluteFSPath p)
 
 -- | The size of a content, value of the field content_size: "chars=N
 -- lines=M", its characters and lines
@@ -153,7 +150,7 @@ outlineText pathsM p backlinks secs = T.unlines $
   [ T.intercalate "  " [pageRef p, pageTitle p]
   , "tags: " <> T.intercalate ", " (map tagText $ pageTags p) ]
   ++ [ "summary: " <> s | Just s <- [pageSummary p] ]
-  ++ [ "path: " <> sourcePath cd p | Just cd <- [pathsM] ]
+  ++ [ "path: " <> T.pack (pageInSource cd p) | Just cd <- [pathsM] ]
   ++ [ "content_size: " <> sizeText (pageContentSize p) (pageContentLines p) ]
   ++ [ "backlinks: " <> if null backlinks then "(none)"
                         else T.intercalate "; " [ pageRef b <> " " <> pageTitle b | b <- backlinks ]

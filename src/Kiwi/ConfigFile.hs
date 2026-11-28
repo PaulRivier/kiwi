@@ -22,7 +22,6 @@ import qualified System.FilePath as FP
 import qualified Kiwi.Meta as Meta
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Types as K
-import qualified Kiwi.Utils as U
 
 data KiwiConfig = KiwiConfig
   { name :: T.Text
@@ -49,7 +48,7 @@ configParser = do
     defTitle <- fieldDefOf "title" string "untitled"
     defTags  <- fieldDefOf "tags" string "untagged"
     defAccess <- fieldDefOf "access" accessList [("admin", K.AccessRead)]
-    defLang  <- fieldDefOf "lang" U.parseLangSetting K.defaultLangSetting
+    defLang  <- fieldDefOf "lang" K.parseLangSetting K.defaultLangSetting
     return Meta.emptyMeta { K.metaTitle = Just $ T.strip defTitle
                           , K.metaTags = Just $ Tags.splitTags defTags
                           , K.metaAccess = Just defAccess
@@ -105,7 +104,7 @@ customMetaParser name' = do
 sourceConfigParser :: K.SourceName -> SectionParser K.SourceConfig
 sourceConfigParser source = do
   access <- fieldDefOf "access" accessList []
-  lang <- fieldMbOf "lang" U.parseLangSetting
+  lang <- fieldMbOf "lang" K.parseLangSetting
   -- empty: the default
   readOnly <- fieldDefOf "read-only" (flagOr False "read-only") False
   autoLocation <- fieldDefOf "new-page-auto-location" (flagOr True "new-page-auto-location") True

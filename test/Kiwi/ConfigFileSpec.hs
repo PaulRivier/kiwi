@@ -8,7 +8,6 @@ import           Test.Hspec
 
 import qualified Kiwi.ConfigFile as Conf
 import           Kiwi.Types
-import qualified Kiwi.Utils as U
 import           TestUtils (withContentDir)
 
 configSpec :: Spec
@@ -37,7 +36,7 @@ configSpec = do
       Left "invalid toc setting \"yes\", allowed values: on, off, auto"
     parseCustomMetaType "float" `shouldBe`
       Left "invalid metadata type \"float\", allowed values: text, int, date, bool"
-    U.parseLangSetting "auto/french/x" `shouldBe`
+    parseLangSetting "auto/french/x" `shouldBe`
       Left "invalid lang \"auto/french/x\", expected LANG, auto or auto/LANG"
 
   it "has default values for ui-lang, toc, editor and access" $ do

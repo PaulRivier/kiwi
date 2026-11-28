@@ -14,9 +14,10 @@ import           Data.Either (isLeft)
 import           Data.Maybe (fromMaybe)
 import           Kiwi.Meta (parseHeader, parseHeaderFields, sourceMeta, splitPage,
                             unknownMetaKeys, invalidMetaValues)
-import           Kiwi.Pandoc (linksInContext, loadPage, pageDoc, pagePath)
+import           Kiwi.Pandoc (linksInContext, loadPage, pageDoc)
+import           Kiwi.Utils (sourceOfPath)
 import           Kiwi.Types
-import qualified Kiwi.Utils as U
+import           Kiwi.PlainText (pageContent)
 import           TestUtils
 
 -- | (classes, url) of every link, and url of every image
@@ -65,7 +66,7 @@ loadPageSpec = do
     blocks p `shouldBe` [PD.Para [PD.Str "Hello"]]
 
   it "separates the blocks in the plain text of the content" $
-    U.pageContent (pandocDoc $ load
+    pageContent (pandocDoc $ load
       "title: t\n\n# Titre\n## Sous-titre\nUn *texte*\n\n- a\n- b\n\n> c\n\n\
       \| x | y |\n|---|---|\n| z | w |")
       `shouldBe` "Titre Sous-titre Un texte a b c x y z w"
@@ -222,7 +223,7 @@ loadPageSpec = do
         unwrap b = [b]
     fmap noLines (pageDoc M.empty page) `shouldBe` Right (pandocDoc $ load c)
     fmap (\(PD.Pandoc _ bs) -> length bs) (pageDoc M.empty page) `shouldBe` Right 1
-    pagePath "/k/content" "/k/content/src/sub/p.md" `shouldBe` ("src", "sub/p")
+    sourceOfPath "/k/content" "/k/content/src/sub/p.md" `shouldBe` "src"
 
 metaDataSpec :: Spec
 metaDataSpec = do
@@ -311,7 +312,7 @@ metaDataSpec = do
       `shouldBe` [map KeyBool [True, True, True, False, False, False]]
 
   it "parses lang settings" $ do
-    let parse = U.parseLangSetting
+    let parse = parseLangSetting
     parse "spanish" `shouldBe` Right (LangFixed Spanish)
     parse " Auto / French " `shouldBe` Right (LangAuto French)
     parse "auto" `shouldBe` Right (LangAuto English)
@@ -340,4 +341,3 @@ metaDataSpec = do
     lang "title: t\nlang: auto/french\n\n" `shouldBe` Just (LangAuto French)
     lang "title: t\nlang: german\n\n" `shouldBe` Just (LangFixed German)
     lang "title: t\nlang: klingon\n\n" `shouldBe` Just (LangAuto Spanish)
-

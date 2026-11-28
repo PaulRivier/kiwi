@@ -33,7 +33,7 @@ module Kiwi.Edit
   , validPagePath
   ) where
 
-import           Control.Exception (IOException, bracketOnError, try)
+import           Control.Exception (IOException, try)
 import           Control.Monad (void, when)
 import           Data.Bits (complement)
 import           Data.Char (isAlphaNum, isControl, isSpace)
@@ -49,13 +49,13 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified System.Directory as D
 import qualified System.FilePath as FP
-import           System.IO (hClose, openTempFile)
 import qualified System.Posix.Files as PF
 
 import           Kiwi.Meta
 import           Kiwi.Pandoc (checkPageText)
 import           Kiwi.Types
 import           Kiwi.Utils (splitOnFirst, tshow)
+import qualified Kiwi.Utils as U
 
 
 -- | Hash of the content of a file (the first 16 hexadecimal digits of its
@@ -250,7 +250,7 @@ applyLineEdits edits text = do
                             , ", between the lines ", range a b, " of edit ", show j ]
             | (k, p, _) <- insertions, (j, a, b) <- deletions, j /= k, a <= p, p < b ]
   let gone = S.fromList (concat [ [a .. b] | (_, a, b) <- deletions ])
-      at = M.fromListWith (flip (++)) [ (p, [(k, ls)]) | (k, p, ls) <- insertions ]
+      at = U.groupMap [ (p, (k, ls)) | (k, p, ls) <- insertions ]
       -- at each place (from 0), with the lines of the version read after
       -- it: the lines written so far (reversed), their number, and the new
       -- lines of each edit
@@ -330,41 +330,30 @@ restrict :: AccessLevel -> MetaData -> MetaData
 restrict level = clearMeta (protectedKeys level)
 
 
--- | Writes the text of a page file atomically: the text goes to a temporary
--- file of the same folder (a dot file, which is never loaded as a page),
--- which then replaces the file. The new file keeps the mode of the former
--- one, and its owner and group when possible. A symbolic link is followed:
--- its target is replaced.
+-- | Writes the text of a page file atomically (see 'U.atomicWrite'). The new
+-- file keeps the mode of the former one, and its owner and group when
+-- possible. A symbolic link is followed: its target is replaced.
 writePageFile :: FP.FilePath -> T.Text -> IO ()
 writePageFile path text = do
   p <- D.canonicalizePath path
   st <- PF.getFileStatus p
-  bracketOnError (openTempFile (FP.takeDirectory p) ("." ++ FP.takeFileName p))
-                 (\(tmp, h) -> hClose h >> void (try (D.removeFile tmp) :: IO (Either IOException ())))
-                 (\(tmp, h) -> do
-                     BS.hPut h (TE.encodeUtf8 text)
-                     hClose h
-                     PF.setFileMode tmp (PF.fileMode st)
-                     -- only root can give a file to another user
-                     void (try (PF.setOwnerAndGroup tmp (PF.fileOwner st) (PF.fileGroup st))
-                             :: IO (Either IOException ()))
-                     D.renameFile tmp p)
+  U.atomicWrite p (keepStatus st) (TE.encodeUtf8 text)
+  where
+    keepStatus st tmp = do
+      PF.setFileMode tmp (PF.fileMode st)
+      -- only root can give a file to another user
+      void (try (PF.setOwnerAndGroup tmp (PF.fileOwner st) (PF.fileGroup st)) :: IO (Either IOException ()))
 
 -- | Writes the text of a new page file, which must not exist, atomically (see
--- 'writePageFile'), with the mode given by the umask
+-- 'U.atomicWrite'), with the mode given by the umask
 writeNewPageFile :: FP.FilePath -> T.Text -> IO ()
-writeNewPageFile path text = do
-  let dir = FP.takeDirectory path
-  bracketOnError (openTempFile dir ("." ++ FP.takeFileName path))
-                 (\(tmp, h) -> hClose h >> void (try (D.removeFile tmp) :: IO (Either IOException ())))
-                 (\(tmp, h) -> do
-                     BS.hPut h (TE.encodeUtf8 text)
-                     hClose h
-                     -- openTempFile makes a 0600 file: the mode of a new file instead
-                     mask <- PF.setFileCreationMask 0
-                     _ <- PF.setFileCreationMask mask
-                     PF.setFileMode tmp (0o666 `PF.intersectFileModes` complement mask)
-                     D.renameFile tmp path)
+writeNewPageFile path text = U.atomicWrite path umaskMode (TE.encodeUtf8 text)
+  where
+    -- the temporary file is a 0600 file: the mode of a new file instead
+    umaskMode tmp = do
+      mask <- PF.setFileCreationMask 0
+      _ <- PF.setFileCreationMask mask
+      PF.setFileMode tmp (0o666 `PF.intersectFileModes` complement mask)
 
 -- | Name of the file of a new page (without extension) made from its title:
 -- without the characters that are forbidden or troublesome in a file name

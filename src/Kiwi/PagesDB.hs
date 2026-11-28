@@ -12,9 +12,7 @@ import           Control.Concurrent (forkIO, getNumCapabilities)
 import           Control.Concurrent.Async (mapConcurrently)
 import           Control.Exception (IOException, evaluate, try)
 import           Control.Monad (filterM, forM, forM_, unless, void, when)
-import qualified Crypto.Random as CR
 import           Data.Bifunctor (first)
-import qualified Data.ByteString as BS
 import           Data.IORef (atomicWriteIORef, readIORef)
 import           Data.List (find, partition, sortOn)
 import qualified Data.Map.Strict as M
@@ -33,12 +31,13 @@ import qualified Kiwi.Git as Git
 import           Kiwi.Keywords (emptyKeywords, updateKeywords)
 import           Kiwi.Related (withKeywords)
 import qualified Kiwi.Log as L
-import           Kiwi.Meta (isValidUid, uidFromBytes, writePage)
+import           Kiwi.Meta (freshUid, isValidUid, writePage)
 import           Kiwi.Search
 import           Kiwi.Types
-import           Kiwi.Pandoc (Loaded (..), loadPageIO, pagePath)
+import           Kiwi.Pandoc (Loaded (..), loadPageIO)
 import           Kiwi.Tags (tagSubSegments, segmentsToTag)
-import           Kiwi.Utils (traverseDir, nubSort, isDotFile, isValidMdFilename, timeIO, tshow, countText)
+import           Kiwi.Utils (traverseDir, nubSort, isDotFile, isValidMdFilename, timeIO, tshow, countText,
+                             sourceDir, sourceOfPath, groupMap)
 import qualified Utils.DocIndex as DI
 import qualified Utils.DocIndex.Restricted as RDI
 
@@ -90,7 +89,7 @@ updatePagesDB logger' contentDir' db = do
     sourceDirs <- filterM D.doesDirectoryExist $ map (FP.combine contentDir') sources
     modes <- fmap M.fromList $ forM sourceDirs $ \dir -> do
       let source = T.pack (FP.takeFileName dir)
-          configured = any (\c -> scSourceName c == source && scReadOnly c) (sourcesConfig db)
+          configured = maybe False scReadOnly $ sourceConfig (sourcesConfig db) source
       repo <- if configured then return False else Git.isRepositoryRoot dir
       unless (configured || repo) $ logger' L.Warn $ T.concat
         [ "source ", source, " : its folder is not the top of a git repository, read-only" ]
@@ -208,8 +207,8 @@ updatePagesDB logger' contentDir' db = do
 
     -- source of a file, and its path in the folder of the source
     sourcePath path =
-      let source = fst $ pagePath contentDir' path
-      in (source, FP.makeRelative (FP.joinPath [contentDir', T.unpack source]) path)
+      let source = sourceOfPath contentDir' path
+      in (source, FP.makeRelative (sourceDir contentDir' source) path)
     -- the files and folders that are not read: hidden, or starting with '_'
     readName name = not (isDotFile name) && take 1 name /= "_"
     loadError path msg = let (source, rel) = sourcePath path in (source, rel, msg)
@@ -222,10 +221,10 @@ updatePagesDB logger' contentDir' db = do
 
     loadPage :: FP.FilePath -> FP.FilePath -> IO (Either String Loaded)
     loadPage cd fullPath =
-      let source = fst $ pagePath cd fullPath
+      let source = sourceOfPath cd fullPath
           md = defaultMeta db
           cmc = customMetaConfig db
-          sc = find (\c -> scSourceName c == source) $ sourcesConfig db
+          sc = sourceConfig (sourcesConfig db) source
       in loadPageIO fullPath source md cmc sc
 
 
@@ -242,7 +241,7 @@ resolveUids logger' writable contentDir' used (l : ls) = do
   let pg = loadedPage l
       path = pageAbsoluteFSPath pg
       header = loadedHeader l
-      source = fst $ pagePath contentDir' path
+      source = sourceOfPath contentDir' path
   case metaUid header of
     Just u | isValidUid u, not (S.member (source, u) used) -> next u Nothing
     fileUid | not (writable source) -> do
@@ -269,15 +268,13 @@ resolveUids logger' writable contentDir' used (l : ls) = do
       next u (Just header { metaUid = Just u, metaPreviousUids = previousM })
   where
     next uid newHeader = do
-      let source = fst $ pagePath contentDir' (pageAbsoluteFSPath $ loadedPage l)
+      let source = sourceOfPath contentDir' (pageAbsoluteFSPath $ loadedPage l)
           pg = loadedPage l
           pg' = pg { pageUID = (source, uid)
                    , pagePreviousUids = maybe (pagePreviousUids pg)
                                               (fromMaybe [] . metaPreviousUids) newHeader }
       ((pg', newHeader) :) <$> resolveUids logger' writable contentDir' (S.insert (source, uid) used) ls
-    newUid source = do
-      u <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
-      if S.member (source, u) used then newUid source else return u
+    newUid source = freshUid (\u -> S.member (source, u) used)
 
 -- | Writes these texts of page files (see 'writePageFile'), of sources
 -- where kiwi writes, and the result for each file. The files of each source
@@ -288,10 +285,10 @@ resolveUids logger' writable contentDir' used (l : ls) = do
 writePageFiles :: L.Logger -> FP.FilePath -> T.Text -> [(FP.FilePath, T.Text)] ->
                   IO [(FP.FilePath, Either String ())]
 writePageFiles logger' contentDir' what texts = fmap concat $
-  forM (M.toList $ M.fromListWith (flip (++)) [ (sourceOf p, [x]) | x@(p, _) <- texts ]) $
+  forM (M.toList $ groupMap [ (sourceOf p, x) | x@(p, _) <- texts ]) $
     \(source, ts) -> do
-      let root = contentDir' FP.</> T.unpack source
-      pre <- commitPaths logger' root "Kiwi: pre-update commit of" (countText (length ts) "page") (map fst ts)
+      let root = sourceDir contentDir' source
+      pre <- commitByKiwi logger' root "Kiwi: pre-update commit of" (countText (length ts) "page") (map fst ts)
       results <- case pre of
         Left e -> return [ (p, Left $ "not committed before its write: " ++ e) | (p, _) <- ts ]
         Right () -> forM ts $ \(p, t) ->
@@ -301,17 +298,17 @@ writePageFiles logger' contentDir' what texts = fmap concat $
       let ok = [ p | (p, Right ()) <- results ]
       unless (null ok) $ do
         logger' L.Info $ T.concat [ what, " ", countText (length ok) "page" ]
-        void $ commitPaths logger' root (T.concat ["Kiwi: ", what]) (countText (length ok) "page") ok
+        void $ commitByKiwi logger' root (T.concat ["Kiwi: ", what]) (countText (length ok) "page") ok
       return results
-  where sourceOf = fst . pagePath contentDir'
+  where sourceOf = sourceOfPath contentDir'
 
 -- | "N WHAT", N being the number of items
 
 -- | Commits these files of the source whose folder is given, with the
 -- message "PREFIX COUNT" (see 'Git.commitFiles'); the commit and the
 -- failure are logged
-commitPaths :: L.Logger -> FP.FilePath -> T.Text -> T.Text -> [FP.FilePath] -> IO (Either String ())
-commitPaths logger' root prefix n paths = Git.commitFiles root paths "Kiwi" (T.concat [prefix, " ", n]) >>= \case
+commitByKiwi :: L.Logger -> FP.FilePath -> T.Text -> T.Text -> [FP.FilePath] -> IO (Either String ())
+commitByKiwi logger' root prefix n paths = Git.commitFiles root paths "Kiwi" (T.concat [prefix, " ", n]) >>= \case
   Left e -> do
     logger' L.Warn $ T.pack $ concat [ "files not committed: ", e ]
     return $ Left e
@@ -340,14 +337,14 @@ resolveFiles logger' writable contentDir' previous files = do
   assigned <- assign S.empty $ known ++ others
   let (renames, leftOut) = partition (\((source, _), _, _) -> writable source)
                              [ x | x@(_, path, new) <- assigned, path /= new ]
-      full (source, _) path = FP.joinPath [contentDir', T.unpack source, path]
+      full (source, _) path = sourceDir contentDir' source FP.</> path
   forM_ leftOut $ \(k, path, _) -> logger' L.Debug $ T.pack $ concat
     [ "file ignored, ", full k path, " : no uid, or a uid used, in a read-only source" ]
   results <- fmap concat $
-    forM (M.toList $ M.fromListWith (flip (++)) [ (fst k, [x]) | x@(k, _, _) <- renames ]) $
+    forM (M.toList $ groupMap [ (fst k, x) | x@(k, _, _) <- renames ]) $
       \(source, rs) -> do
-        let root = contentDir' FP.</> T.unpack source
-        pre <- commitPaths logger' root "Kiwi: pre-update commit of" (countText (length rs) "file")
+        let root = sourceDir contentDir' source
+        pre <- commitByKiwi logger' root "Kiwi: pre-update commit of" (countText (length rs) "file")
                            [ full k p | (k, p, _) <- rs ]
         results <- forM rs $ \(k, path, new) -> do
           let target = full k new
@@ -365,7 +362,7 @@ resolveFiles logger' writable contentDir' previous files = do
         let ok = [ (k, path, new) | (k, path, new, Right ()) <- results ]
         logger' L.Info $ T.concat [ "uid assigned to ", countText (length ok) "file" ]
         unless (null ok) $ void $
-          commitPaths logger' root "Kiwi: uid assigned to" (countText (length ok) "file")
+          commitByKiwi logger' root "Kiwi: uid assigned to" (countText (length ok) "file")
                       (concat [ [full k path, full k new] | (k, path, new) <- ok ])
         return results
   let failed = S.fromList $ [ k | (k, _, _, Left _) <- results ] ++ [ k | (k, _, _) <- leftOut ]
@@ -386,9 +383,7 @@ resolveFiles logger' writable contentDir' previous files = do
         u <- newUid used source
         let new = FP.replaceFileName path $ Files.withFileUid (T.unpack u) (FP.takeFileName path)
         (((source, u), path, new) :) <$> assign (S.insert (source, u) used) fs
-    newUid used source = do
-      u <- uidFromBytes <$> (CR.getRandomBytes 10 :: IO BS.ByteString)
-      if S.member (source, u) used then newUid used source else return u
+    newUid used source = freshUid (\u -> S.member (source, u) used)
 
 
 -- | The links to pages that are not in the index, with the page of each one,

@@ -21,6 +21,8 @@ import           Data.Maybe (listToMaybe)
 import qualified Data.Text as T
 import qualified System.FilePath as FP
 
+import           Kiwi.Meta (crockford)
+
 
 -- | Whether kiwi may give a uid to the file of this path and serve it, the
 -- path being given as segments from the top of its source. Not served: an
@@ -71,10 +73,9 @@ temporaryExtensions = [ "tmp", "temp", "part", "partial", "crdownload", "downloa
 
 
 -- | Whether a text is a file uid: 10 characters of the Crockford base32
--- alphabet, in upper case (see 'Kiwi.Meta.uidFromBytes')
+-- alphabet, in upper case (see 'Kiwi.Meta.randomUid')
 isFileUid :: String -> Bool
 isFileUid u = length u == 10 && all (`elem` crockford) u
-  where crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ" :: String
 
 -- | The name split around its uid, without the "__" before it: the first
 -- "__" followed by a uid and then by the end of the name or by a character

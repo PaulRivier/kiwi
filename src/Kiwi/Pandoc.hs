@@ -3,7 +3,6 @@ module Kiwi.Pandoc
   , pageDoc
   , newPageDoc
   , embeddedDoc
-  , pagePath
   , linksInContext
   , checkPageText
   , Loaded (..)
@@ -20,7 +19,6 @@ import qualified Commonmark.Extensions as CmEx
 import qualified Commonmark.Pandoc as CmP
 
 import qualified Data.ByteString as BS
-import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import           Data.Functor.Identity (runIdentity)
 import           Data.Typeable (Typeable)
@@ -44,6 +42,7 @@ import           Kiwi.Meta (emptyMeta, mergeMeta, sourceMeta, splitPage,
 import           Kiwi.Types
 import           Kiwi.Tags (normalizeTag)
 import qualified Kiwi.Url as Url
+import           Kiwi.PlainText (inlinesText, pageContent)
 import qualified Kiwi.Utils as U
 import           Kiwi.Utils (tshow)
 
@@ -194,18 +193,9 @@ embeddedDoc name withHeader c = do
 -- when the page can not be loaded (see 'loadPageIO')
 checkPageText :: FP.FilePath -> PagesDB -> FP.FilePath -> T.Text -> Either String ()
 checkPageText contentDir' db fullPath c = do
-  let source = fst $ pagePath contentDir' fullPath
-      scM = L.find ((== source) . scSourceName) (sourcesConfig db)
+  let source = U.sourceOfPath contentDir' fullPath
+      scM = sourceConfig (sourcesConfig db) source
   void $ loadPage fullPath c source (sourceMeta scM (defaultMeta db)) (customMetaConfig db)
-
-
--- | Source of a page file, and its path in the folder of the source, without
--- extension
-pagePath :: FP.FilePath -> FP.FilePath -> (T.Text, FP.FilePath)
-pagePath contentDir' fullPath =
-  let splitPath = FP.splitDirectories $ FP.makeRelative contentDir' fullPath
-  in ( T.pack $ concat $ take 1 splitPath
-     , FP.dropExtension $ FP.joinPath $ drop 1 $ splitPath )
 
 
 -- | Class of the links to other pages, set by 'walkDoc'
@@ -355,7 +345,7 @@ pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (
                      pId = fromMaybe "" $ metaUid header
                      -- the defaults of the config have every field
                      title = fromMaybe "" $ metaTitle meta
-                     !content = U.pageContent $ pandocDoc p
+                     !content = pageContent $ pandocDoc p
                      links = pandocPageLinks p
                      !_ = length links
                      files = pandocFiles p
@@ -402,5 +392,5 @@ docHeadings = PW.query heading
   where
     heading :: PD.Block -> [T.Text]
     heading b = case b of
-      PD.Header _ _ ils -> [T.copy $ T.unwords $ T.words $ U.inlinesText ils]
+      PD.Header _ _ ils -> [T.copy $ T.unwords $ T.words $ inlinesText ils]
       _ -> []

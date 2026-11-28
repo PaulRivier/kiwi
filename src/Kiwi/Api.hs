@@ -58,15 +58,16 @@ import           Kiwi.Keywords (keywordsText)
 import qualified Kiwi.Log as L
 import qualified Kiwi.Mcp as Mcp
 import qualified Kiwi.MetaScript as MS
-import           Kiwi.Controller (findPage, findFreshPage, getRestrictedDB, relatedOf, keyOrder, sameOrigin, textOrder,
-                                  withContext, withLogin)
+import           Kiwi.Order (keyOrder, segOrder, textOrder)
+import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, findPage, getRestrictedDB,
+                               relatedOf, sameOrigin, withContext, withLogin)
 import           Kiwi.Pandoc (pageDoc)
 import           Kiwi.Search (alg, explainPages, extractTerms, queryLang, searchLang, termFields)
 import           Kiwi.Types (ActM)
 import qualified Kiwi.Types as K
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (asksK, getDB, tshow)
+import           Kiwi.Utils (asksK, getDB, tshow, askState, askLogin, askUser, askContext)
 import qualified Kiwi.Utils as U
 import qualified Kiwi.Write as Write
 import qualified Utils.DocIndex.Restricted as RDI
@@ -106,14 +107,6 @@ withToken run = do
       status Net.status401
       setHeader "WWW-Authenticate" "Bearer"
       Scotty.text msg
-
--- | Text answer
-answer :: T.Text -> ActM ()
-answer = Scotty.text . TL.fromStrict
-
--- | Error answer, with its status
-failWith :: Net.Status -> T.Text -> ActM ()
-failWith st msg = status st >> answer msg
 
 -- | An integer parameter, or the default without it
 intParam :: T.Text -> Int -> (Int -> ActM ()) -> ActM ()
@@ -186,7 +179,7 @@ withShow known run = do
 withSelection :: [T.Text] -> (K.PagesDB -> [K.Page] -> ActM ()) -> ActM ()
 withSelection others run = do
   db <- getRestrictedDB
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   params <- queryParams
   admin <- Auth.isAdmin
   let filters = [ (k, v) | (k, v) <- Url.withoutContextParams params
@@ -229,12 +222,12 @@ apiFacets = withSelection ["show"] $ \db pages -> do
         facets s =
           let sub = RDI.narrow idx (U.qOnly K.FieldSource s)
               count f k = S.size $ RDI.lookupIndex sub f k
-              tags = sortOn (map (\seg -> (textOrder seg, seg)) . Tags.tagToSegments . fst)
+              tags = sortOn (map segOrder . Tags.tagToSegments . fst)
                        [ (t, count K.FieldTag k) | k@(K.KeyText t) <- RDI.getFieldKeys sub K.FieldTag ]
               langs = [ (Browse.showKeyLabel k, count K.FieldLang k)
                       | k <- RDI.getFieldKeys sub K.FieldLang ]
               folders = AT.folderCounts
-                          [ FP.makeRelative (cd FP.</> T.unpack s) (K.pageAbsoluteFSPath p)
+                          [ U.pageInSource cd p
                           | p <- RDI.documentsList sub ]
               customs = [ (K.cmcName c, typeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
                            [ (Browse.showKeyLabel k, count f k)
@@ -263,7 +256,7 @@ withApiPage :: K.SourceName -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) ->
 withApiPage source uid run = do
   pM <- findFreshPage (source, uid)
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   case pM of
     Just p | Just level <- Auth.pageAccessLevel db loginM p -> run p level
     _ -> failWith Net.status404 $ "no page " <> Url.pageRefText (source, uid)
@@ -414,7 +407,7 @@ apiSearch :: ActM ()
 apiSearch = withSelection ["q", "limit", "show"] $ \db selected -> withShow ["keywords"] $ \shown -> do
   qM <- queryParamMaybe "q"
   allDB <- getDB
-  ctx <- asksK (K.context . K.requestState)
+  ctx <- askContext
   let sources = K.contextSources ctx
       allSources = [ s | K.KeyText s <- RDI.getFieldKeys (K.pagesIndex allDB) K.FieldSource ]
       ctxLang = searchLang (fromMaybe K.defaultLangSetting $ K.metaLang $ K.defaultMeta allDB)
@@ -482,7 +475,7 @@ withWritablePage :: K.SourceName -> T.Text -> (K.Page -> K.AccessLevel -> ActM (
 withWritablePage source uid run = do
   pM <- findFreshPage (source, uid)
   db <- getDB
-  loginM <- asksK (K.login . K.requestState)
+  loginM <- askLogin
   case pM of
     Just p | Just level <- Auth.pageAccessLevel db loginM p ->
       if level >= K.AccessWrite then run p level
@@ -498,17 +491,8 @@ saved what uid hash more = do
 
 -- | Answer of a write that failed
 writeFailed :: Edit.SaveFailure -> ActM ()
-writeFailed f = case f of
-  Edit.SaveConflict -> failWith Net.status412
-    "the page changed since it was read (its hash is not the one of If-Match): read it again"
-  Edit.SaveNotApplied e -> failWith Net.status409 (T.pack e)
-  Edit.SaveInvalid e -> failWith Net.status400 (T.pack e)
-  Edit.SaveForbidden e -> failWith Net.status403 (T.pack e)
-  Edit.SaveFailed e -> failWith Net.status500 (T.pack e)
-
--- | The user of the request
-userName :: ActM T.Text
-userName = maybe "" K.loginUser <$> asksK (K.login . K.requestState)
+writeFailed = uncurry failWith . failureAnswer
+  (Net.status412, "the page changed since it was read (its hash is not the one of If-Match): read it again")
 
 -- | The hash of If-Match, or answers 428
 withIfMatch :: (T.Text -> ActM ()) -> ActM ()
@@ -524,8 +508,8 @@ withIfMatch run = do
 -- or the failure
 writeChange :: K.Page -> Edit.Change a -> ((T.Text, a) -> ActM ()) -> ActM ()
 writeChange p change done = do
-  ss <- asksK id
-  user <- userName
+  ss <- askState
+  user <- askUser
   messageM <- queryParamMaybe "message"
   r <- liftIO $ Write.updatePage ss user messageM p change
   either writeFailed done r
@@ -649,8 +633,8 @@ apiCreatePage source = do
           Left e -> failWith Net.status400 (T.pack e)
           Right meta' -> do
             messageM <- queryParamMaybe "message"
-            ss <- asksK id
-            loginM <- asksK (K.login . K.requestState)
+            ss <- askState
+            loginM <- askLogin
             admin <- Auth.isAdmin
             let body' = U.lfOnly body
             r <- liftIO $ Write.createPage ss loginM messageM source Write.KiwiPlaced
@@ -669,7 +653,7 @@ apiCreatePage source = do
                   [ "content_size: " <> AT.sizeText (T.length written) (length $ T.lines written) ]
   where
     pageParser = A.withObject "page" $ \o -> (,) <$> o A..: "meta" <*> o A..: "body"
-    contentPath ss (s, _) path = K.contentDir ss FP.</> T.unpack s FP.</> path
+    contentPath ss (s, _) path = U.sourceDir (K.contentDir ss) s FP.</> path
 
 -- | POST /api/metadata: applies the metadata script of the body (see
 -- "Kiwi.MetaScript" and 'Write.runMetaScript'): all of its commands, or
@@ -684,8 +668,8 @@ apiMetadata = withBodyText $ \script -> do
     Left err -> failWith Net.status400 (T.pack err)
     Right [] -> failWith Net.status400 "the script has no command"
     Right cmds -> do
-      ss <- asksK id
-      loginM <- asksK (K.login . K.requestState)
+      ss <- askState
+      loginM <- askLogin
       r <- liftIO $ Write.runMetaScript ss loginM messageM check cmds
       case r of
         Left f -> writeFailed f
