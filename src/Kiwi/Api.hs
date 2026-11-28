@@ -60,7 +60,8 @@ import qualified Kiwi.Log as L
 import qualified Kiwi.Mcp as Mcp
 import qualified Kiwi.MetaScript as MS
 import           Kiwi.Order (keyOrder, segOrder, textOrder)
-import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, getRestrictedDB, relatedOf, sameOrigin, withAccount, withContext, withLogin)
+import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, getDBs, getRestrictedDB,
+                               relatedOf, sameOrigin, withAccount, withContext, withLogin)
 import           Kiwi.Pandoc (pageDoc)
 import           Kiwi.Search (queryLang, searchLang)
 import           Kiwi.Types (ActM)
@@ -135,7 +136,7 @@ pathsFor = do
 -- "related": SOURCE/UID of the related pages (see "Kiwi.Related"), the
 -- closest first.
 apiPages :: ActM ()
-apiPages = withSelection ["limit", "show"] $ \db pages ->
+apiPages = withSelection ["limit", "show"] $ \(_, db) pages ->
   withShow (AT.pageFields ++ map K.cmcName (K.customMetaConfig db)) $ \shown ->
     intParam "limit" 100 $ \limit -> do
       related <- relatedOf db
@@ -174,11 +175,11 @@ withShow known run = do
 -- (as on /browse: "tag" (all of them), "lang", "m.FIELD", "has", "access"
 -- for the admins; "source" and "archive=yes" for the context),
 -- "since=YYYY-MM-DD" and "page=SOURCE/UID" (one of them), the parameters
--- given excepted, with the
--- restricted database; 400 for a wrong parameter
-withSelection :: [T.Text] -> (K.PagesDB -> [K.Page] -> ActM ()) -> ActM ()
+-- given excepted, with the pages of the same read, all of them and those
+-- that the user can read (see 'getDBs'); 400 for a wrong parameter
+withSelection :: [T.Text] -> ((K.PagesDB, K.PagesDB) -> [K.Page] -> ActM ()) -> ActM ()
 withSelection others run = do
-  db <- getRestrictedDB
+  dbs@(_, db) <- getDBs
   ctx <- askContext
   params <- queryParams
   admin <- Auth.isAdmin
@@ -199,7 +200,7 @@ withSelection others run = do
                      else RDI.documentsList $ RDI.narrow idx $ Browse.reqToQuery req'
           keep p = maybe True (\d -> Time.utctDay (K.pageMTime p) >= d) since
                    && (null uids || K.pageUID p `elem` uids)
-      run db $ filter keep selected
+      run dbs $ filter keep selected
   where
     readDay :: T.Text -> Maybe Time.Day
     readDay = Time.parseTimeM False Time.defaultTimeLocale "%Y-%-m-%-d" . T.unpack
@@ -212,7 +213,7 @@ withSelection others run = do
 -- fields): the agent narrows its selection step by step, as a person on
 -- /browse
 apiFacets :: ActM ()
-apiFacets = withSelection ["show"] $ \db pages -> do
+apiFacets = withSelection ["show"] $ \(_, db) pages -> do
   admin <- Auth.isAdmin
   cd <- asksK K.contentDir
   withShow (["tags", "lang"] ++ [ "folder" | admin ] ++ map K.cmcName (K.customMetaConfig db)) $ \shown -> do
@@ -398,9 +399,8 @@ guideText apiDoc = maybe apiDoc (\g -> T.concat [apiDoc, "\n\n# Guide of the use
 -- starts with a lang code ("fr:"), as on the search page. "show=keywords"
 -- adds the keywords of each page (see "Kiwi.Keywords").
 apiSearch :: ActM ()
-apiSearch = withSelection ["q", "limit", "show"] $ \db selected -> withShow ["keywords"] $ \shown -> do
+apiSearch = withSelection ["q", "limit", "show"] $ \(allDB, db) selected -> withShow ["keywords"] $ \shown -> do
   qM <- queryParamMaybe "q"
-  allDB <- getDB
   ctx <- askContext
   let sources = K.contextSources ctx
       allSources = [ s | K.KeyText s <- RDI.getFieldKeys (K.pagesIndex allDB) K.FieldSource ]
