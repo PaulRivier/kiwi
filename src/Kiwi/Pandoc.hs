@@ -3,6 +3,7 @@ module Kiwi.Pandoc
   , pageDoc
   , newPageDoc
   , embeddedDoc
+  , DocHeader (..)
   , linksInContext
   , checkPageText
   , Loaded (..)
@@ -179,13 +180,16 @@ newPageDoc files source content =
   (\(doc, _, _) -> doc) <$> loadDoc True "new page" source (\u -> M.lookup (source, u) files) content
 
 
--- | Document of a file embedded in kiwi (README, CommonMark cheatsheet), with
--- or without a metadata header, and the title of its header. Its links are
--- not relative to any source.
-embeddedDoc :: FP.FilePath -> Bool -> T.Text -> Either String (Maybe T.Text, PD.Pandoc)
-embeddedDoc name withHeader c = do
-  (header, content) <- if withHeader then splitPage [] c
-                       else Right (emptyMeta, c)
+-- | Whether a file embedded in kiwi starts with a metadata header
+data DocHeader = WithHeader | NoHeader
+
+-- | Document of a file embedded in kiwi (README, CommonMark cheatsheet), and
+-- the title of its header, if any. Its links are not relative to any source.
+embeddedDoc :: FP.FilePath -> DocHeader -> T.Text -> Either String (Maybe T.Text, PD.Pandoc)
+embeddedDoc name docHeader c = do
+  (header, content) <- case docHeader of
+    WithHeader -> splitPage [] c
+    NoHeader -> Right (emptyMeta, c)
   let title = metaTitle header
   (doc, _, _) <- loadDoc False name "" (const Nothing) content
   return (title, doc)

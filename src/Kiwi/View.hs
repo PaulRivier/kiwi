@@ -31,6 +31,7 @@ module Kiwi.View
   , renderDoctor
   , Doctor (..)
   , renderLoginForm
+  , LoginAttempt (..)
   , renderNotFound
   , renderBadRequest
   , renderForbidden
@@ -330,9 +331,12 @@ renderMetadataEditor script result guide =
       Right doc -> div_ [class_ "document"] $ fromHtml $ writeHtml5 (const $ Just Nothing) doc
       Left err -> pre_ [class_ "script-error"] $ toHtml err
 
--- | Login form, with an error message if previous attempt failed
-renderLoginForm :: Bool -> ActM TL.Text
-renderLoginForm failed = renderView (frame K.loc_Login) $ loginView failed
+-- | A login, after a failed one or not
+data LoginAttempt = FirstAttempt | FailedAttempt
+
+-- | Login form, with an error message after a failed attempt
+renderLoginForm :: LoginAttempt -> ActM TL.Text
+renderLoginForm attempt = renderView (frame K.loc_Login) $ loginView attempt
 
 -- | A page of an error, its title alone (one of the locales)
 errorPage :: (K.Locales -> T.Text) -> ActM TL.Text
@@ -428,7 +432,7 @@ navigation fr = do
         PageActions p _ -> newPage (Just $ fst $ K.pageUID p)
         ReloadAction -> newPage Nothing
         NoActions -> mempty
-      searchForm (frQuery fr) False
+      searchForm [] (frQuery fr)
 
 -- | Texts of the alerts shown by app.js when an action fails
 actionAlerts :: K.Locales -> [Attributes]
@@ -500,16 +504,15 @@ loginBox = do
 
 
 -- | The search is done in the navigation context. The field has the given
--- query.
-searchForm :: T.Text -> Bool -> View ()
-searchForm query focus = do
+-- query, and these attributes in more.
+searchForm :: [Attributes] -> T.Text -> View ()
+searchForm attrs query = do
   loc <- askLoc
   ctx <- asks ctxContext
   form_ [action_ "/search", method_ "get", class_ "search"] $ do
-    input_ [ name_ "query", type_ "search"
-           , if T.null query then mempty else value_ query
-           , placeholder_ (K.loc_Search loc)
-           , if focus then autofocus_ else mempty ]
+    input_ $ [ name_ "query", type_ "search"
+             , if T.null query then mempty else value_ query
+             , placeholder_ (K.loc_Search loc) ] ++ attrs
     forM_ (Url.contextParams ctx) $ \(n, v) -> input_ [type_ "hidden", name_ n, value_ v]
 
 
@@ -557,7 +560,6 @@ pageView (PageView p canWrite doc findPage backlinks related keywords) = do
     contextBar [fst $ K.pageUID p]
       (linksList "tags-list" [ (prettyTag t, browseLink K.FieldTag (K.KeyText t))
                              | t <- K.pageTags p ])
-      (K.contextArchive ctx)
     h1_ [class_ "page-title", pageLang] $ toHtml $ K.pageTitle p
     -- metadata: the summary (plain text, in the lang of the page), then the
     -- custom metadata as a two-column table: the names of the fields (links to
@@ -852,12 +854,12 @@ searchView (SearchResults lang query pages more) = do
                             , K.loc_Colon loc, " " ]
           strong_ $ toHtml query
   div_ [class_ "search-results-page"] $ do
-    contextBar (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
+    contextBar (S.toList $ K.contextSources ctx) mempty
     case pages of
       [] -> do
         h1_ $ locText K.loc_SearchNothing
         searched
-        searchForm query True
+        searchForm [autofocus_] query
       _ -> do
         h1_ $ toHtml $ T.concat [tshow (length pages), " ", K.loc_SearchResults loc]
         searched
@@ -883,7 +885,7 @@ uidSearchView (UidSearch _ uid pages files linking) = do
   ctx <- asks ctxContext
   let pageResult p = (K.pageTitle p, Url.inContext ctx $ Url.pageUrl p, fst $ K.pageUID p, summaryTitle p)
   div_ [class_ "search-results-page"] $ do
-    contextBar (S.toList $ K.contextSources ctx) mempty (K.contextArchive ctx)
+    contextBar (S.toList $ K.contextSources ctx) mempty
     h1_ $ toHtml $ "uid:" <> uid
     unless (null pages) $ do
       h2_ $ locText K.loc_UidPage
@@ -908,16 +910,18 @@ uidSearchView (UidSearch _ uid pages files linking) = do
 
 -- | Bar of the navigation context, at the top of a page or of search results:
 -- the sources, as selected on the browse page but without link, the archive
--- mode, and some content (the tags of a page)
-contextBar :: [T.Text] -> View () -> Bool -> View ()
-contextBar sources content archive = div_ [class_ "sources-selection"] $ do
-  unless (null sources) $
-    ul_ [class_ "flex-hz sources-list"] $
-      forM_ sources $ li_ [class_ "selected"] . span_ . toHtml
-  when archive $ do
-    loc <- askLoc
-    span_ [class_ "archive-flag"] $ toHtml $ "[" <> K.loc_Archives loc <> "]"
-  content
+-- mode of the context, and some content (the tags of a page)
+contextBar :: [T.Text] -> View () -> View ()
+contextBar sources content = do
+  archive <- asks (K.contextArchive . ctxContext)
+  loc <- askLoc
+  div_ [class_ "sources-selection"] $ do
+    unless (null sources) $
+      ul_ [class_ "flex-hz sources-list"] $
+        forM_ sources $ li_ [class_ "selected"] . span_ . toHtml
+    when archive $
+      span_ [class_ "archive-flag"] $ toHtml $ "[" <> K.loc_Archives loc <> "]"
+    content
 
 
 -- | The pages with broken links, each one with the ids of its broken links,
@@ -988,11 +992,13 @@ metadataView sources = do
     fieldClass _             = "other-meta"
 
 
-loginView :: Bool -> View ()
-loginView failed = do
+loginView :: LoginAttempt -> View ()
+loginView attempt = do
   loc <- askLoc
   form_ [action_ "/login", method_ "post", class_ "login"] $ do
-    when failed $ p_ [class_ "login-error"] $ locText K.loc_LoginFailed
+    case attempt of
+      FailedAttempt -> p_ [class_ "login-error"] $ locText K.loc_LoginFailed
+      FirstAttempt -> mempty
     input_ [ name_ "username", type_ "text", placeholder_ (K.loc_Username loc)
            , autofocus_, required_ "" ]
     input_ [ name_ "password", type_ "password", placeholder_ (K.loc_Password loc)

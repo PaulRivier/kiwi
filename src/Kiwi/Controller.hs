@@ -66,7 +66,7 @@ import qualified Kiwi.Edit as Edit
 import           Kiwi.Meta (parseHeader)
 import           Kiwi.Files (servedName)
 import qualified Kiwi.Files as Files
-import           Kiwi.Pandoc (pageDoc, newPageDoc, embeddedDoc)
+import           Kiwi.Pandoc (DocHeader (..), pageDoc, newPageDoc, embeddedDoc)
 import           Kiwi.Search (searchPages, queryTerms, queryLang, searchLang, excerpt)
 import           Kiwi.PagesDB (brokenLinks)
 import qualified Kiwi.Types as K
@@ -160,17 +160,17 @@ serveDoctor = do
 
 -- | README of kiwi, embedded in the binary
 serveReadme :: ActM ()
-serveReadme = serveEmbeddedDoc "README.md" False "README" DP.readmePage
+serveReadme = serveEmbeddedDoc "README.md" NoHeader "README" DP.readmePage
 
 -- | CommonMark cheatsheet, embedded in the binary
 serveCommonMark :: ActM ()
-serveCommonMark = serveEmbeddedDoc "CommonMark.md" True "CommonMark" DP.commonmarkDocPage
+serveCommonMark = serveEmbeddedDoc "CommonMark.md" WithHeader "CommonMark" DP.commonmarkDocPage
 
--- | A file embedded in kiwi, with or without metadata header. The title of
--- its header is displayed, the default title is only the one of the tab.
-serveEmbeddedDoc :: FP.FilePath -> Bool -> T.Text -> BS.ByteString -> ActM ()
-serveEmbeddedDoc name withHeader defaultTitle content = do
-  let (titleM, docE) = case embeddedDoc name withHeader (TE.decodeUtf8Lenient content) of
+-- | A file embedded in kiwi. The title of its header, if any, is displayed,
+-- the default title is only the one of the tab.
+serveEmbeddedDoc :: FP.FilePath -> DocHeader -> T.Text -> BS.ByteString -> ActM ()
+serveEmbeddedDoc name docHeader defaultTitle content = do
+  let (titleM, docE) = case embeddedDoc name docHeader (TE.decodeUtf8Lenient content) of
         Right (t, d) -> (t, Right d)
         Left e       -> (Nothing, Left e)
   doc <- orRenderError name docE
@@ -214,7 +214,7 @@ serveMetaScript = ifAdmin $ do
 -- | The page of the metadata editor, with its script and result
 editorPage :: T.Text -> Maybe (Either T.Text [T.Text]) -> ActM ()
 editorPage script result = do
-  let guide = snd <$> embeddedDoc "metadata-script.md" False
+  let guide = snd <$> embeddedDoc "metadata-script.md" NoHeader
                                   (TE.decodeUtf8Lenient DP.metadataScriptPage)
   html =<< V.renderMetadataEditor script result guide
 
@@ -836,7 +836,7 @@ servePreview (source, pId) sent
 
 serveLogin :: ActM ()
 serveLogin = do
-  r <- V.renderLoginForm False
+  r <- V.renderLoginForm V.FirstAttempt
   html r
 
 -- | On failure, the login form is displayed again with an error message
@@ -853,7 +853,7 @@ logUserIn = do
   case accountM of
     Nothing -> do
       logMsg L.Warn $ "login failed from " <> addr <> ": " <> Auth.sanitizeLogText name
-      r <- V.renderLoginForm True
+      r <- V.renderLoginForm V.FailedAttempt
       status Net.status401
       html r
     Just account -> do
