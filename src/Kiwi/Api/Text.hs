@@ -6,6 +6,7 @@ module Kiwi.Api.Text
   ( pageRef
   , pageFields
   , pagesText
+  , Facet (..)
   , facetsText
   , Section (..)
   , sections
@@ -91,23 +92,27 @@ pagesText linkField fields total pages = T.unlines $ header : concatMap pageLine
       _ -> list [ showValue k | CustomMetaData f' ks <- pageCustomMeta p, f' == f, k <- ks ]
     list vs = if null vs then Nothing else Just (T.intercalate ", " vs)
 
--- | Facets of some pages of a source: their tags (each one with its parents,
--- as written in the headers, and its number of pages), their langs, their
--- folders (for the admins), and their custom fields (with their type and
--- description) with their values, each with its number of pages; the tags,
--- langs and folders only when given
-facetsText :: SourceName -> Int -> Maybe [(TagId, Int)] -> Maybe [(T.Text, Int)] ->
-              Maybe [(T.Text, Int)] -> [(T.Text, T.Text, [(T.Text, Int)])] -> T.Text
-facetsText source total tagsM langsM foldersM customs = T.unlines $
-  [ T.concat ["source ", source, ": ", countText total "page"] ]
-  ++ (case tagsM of
-        Nothing -> []
-        Just [] -> ["tags (pages):", "  (none)"]
-        Just tags -> "tags (pages):" : [ T.concat ["  ", tagText t, " (", tshow n, ")"] | (t, n) <- tags ])
-  ++ [ "lang: " <> counts langs | Just langs <- [langsM] ]
-  ++ [ "folder (pages): " <> counts folders | Just folders <- [foldersM] ]
-  ++ [ T.concat [name, " (", typ, "): ", counts values] | (name, typ, values) <- customs ]
+-- | A facet of some pages of a source (see 'facetsText'): the values of a
+-- field, each one with its number of pages
+data Facet
+  = TagsFacet [(TagId, Int)]                    -- ^ the tags, each one with its parents
+  | LangsFacet [(T.Text, Int)]                  -- ^ the langs
+  | FoldersFacet [(T.Text, Int)]                -- ^ the folders (for the admins)
+  | FieldFacet T.Text T.Text [(T.Text, Int)]    -- ^ a custom field: its name, its type
+                                                -- and description, its values
+
+-- | Facets of some pages of a source, after the number of these pages, in
+-- the order given
+facetsText :: SourceName -> Int -> [Facet] -> T.Text
+facetsText source total facets = T.unlines $
+  T.concat ["source ", source, ": ", countText total "page"] : concatMap facetLines facets
   where
+    facetLines facet = case facet of
+      TagsFacet [] -> ["tags (pages):", "  (none)"]
+      TagsFacet tags -> "tags (pages):" : [ T.concat ["  ", tagText t, " (", tshow n, ")"] | (t, n) <- tags ]
+      LangsFacet langs -> ["lang: " <> counts langs]
+      FoldersFacet folders -> ["folder (pages): " <> counts folders]
+      FieldFacet name typ values -> [T.concat [name, " (", typ, "): ", counts values]]
     counts vs = T.intercalate ", " [ T.concat [v, " (", tshow n, ")"] | (v, n) <- vs ]
 
 

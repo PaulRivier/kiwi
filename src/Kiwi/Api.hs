@@ -60,10 +60,9 @@ import qualified Kiwi.Log as L
 import qualified Kiwi.Mcp as Mcp
 import qualified Kiwi.MetaScript as MS
 import           Kiwi.Order (keyOrder, segOrder, textOrder)
-import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, findPage, getRestrictedDB,
-                               relatedOf, sameOrigin, withAccount, withContext, withLogin)
+import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, getRestrictedDB, relatedOf, sameOrigin, withAccount, withContext, withLogin)
 import           Kiwi.Pandoc (pageDoc)
-import           Kiwi.Search (alg, explainPages, extractTerms, queryLang, searchLang, termFields)
+import           Kiwi.Search (queryLang, searchLang)
 import           Kiwi.Types (ActM)
 import qualified Kiwi.Types as K
 import qualified Kiwi.Tags as Tags
@@ -230,16 +229,16 @@ apiFacets = withSelection ["show"] $ \db pages -> do
               folders = AT.folderCounts
                           [ U.pageInSource cd p
                           | p <- RDI.documentsList sub ]
-              customs = [ (K.cmcName c, K.customMetaTypeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
-                           [ (K.showValue k, count f k)
-                           | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ])
+              customs = [ AT.FieldFacet (K.cmcName c)
+                            (K.customMetaTypeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c))
+                            [ (K.showValue k, count f k) | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ]
                         | c <- sortOn (textOrder . K.cmcName) (K.customMetaConfig db)
                         , wants (K.cmcName c)
                         , let f = K.FieldCustom (K.cmcName c)
                         , not (null $ RDI.getFieldKeys sub f) ]
-          in AT.facetsText s (RDI.cardinal sub) (if wants "tags" then Just tags else Nothing)
-                           (if wants "lang" then Just langs else Nothing)
-                           (if admin && wants "folder" then Just folders else Nothing) customs
+          in AT.facetsText s (RDI.cardinal sub) $
+               [ AT.TagsFacet tags | wants "tags" ] ++ [ AT.LangsFacet langs | wants "lang" ] ++
+               [ AT.FoldersFacet folders | admin && wants "folder" ] ++ customs
     if null pages
       then answer "no page\n"
       else answer $ T.intercalate "\n" $ map facets $ sortOn textOrder sources
@@ -412,34 +411,14 @@ apiSearch = withSelection ["q", "limit", "show"] $ \db selected -> withShow ["ke
     Nothing -> failWith Net.status400 "missing parameter: q"
     Just raw -> do
       let (lang, text) = queryLang ctxLang raw
-          q = AS.parseQuery text
-          termsOf ws = [ (t, w) | w <- ws, t <- extractTerms (alg lang) w ]
-          terms = termsOf (AS.queryWords q)
-          excludedTerms = map fst $ termsOf (AS.queryExcluded q)
-          excluded = S.fromList [ uid | (uid, _, _) <- explainPages (K.searchEngine db) excludedTerms ]
-          -- the fields are only computed for the pages shown (lazily)
-          -- the union of the terms: the pages with more terms first, then
-          -- by score (with few pages, the IDF of a term in half of them or
-          -- more is 0 or less, so the score alone could put a page with
-          -- fewer terms first)
-          candidates = [ c | c@(uid, _, _) <- explainPages (K.searchEngine db) (map fst terms)
-                           , S.member uid inSelection ]
-          -- the words of the query whose terms no page selected contains
-          foundTerms = S.fromList (concat [ found | (_, _, found) <- candidates ])
-          missing = [ w | w <- nubOrd (map snd terms)
-                        , not (any (`S.member` foundTerms) [ t | (t, w') <- terms, w' == w ]) ]
-          hits = sortOn (\h -> (Down (length $ AS.hitTerms h), Down (AS.hitScore h)))
-                 [ AS.Hit p score found (termFields p found)
-                 | (uid, score, found) <- candidates, not (S.member uid excluded)
-                 , Just p <- [findPage db uid]
-                 , all (AS.hasPhrase p) (AS.queryPhrases q) ]
-          total = length hits
+          found = AS.findHits db inSelection lang (AS.parseQuery text)
+          terms = map fst (AS.foundTerms found)
       if null terms
         then failWith Net.status400 "the query has no word to search"
         else do
-          results <- mapM (withPassages (map fst terms)) (take limit hits)
+          results <- mapM (withPassages terms) (take limit $ AS.foundHits found)
           let fields p = [ (f, v) | f <- shown, Just v <- [extraField db (const []) p f] ]
-          answer $ AS.searchText (T.strip raw) lang terms missing fields total results
+          answer $ AS.searchText fields $ AS.SearchAnswer (T.strip raw) lang found results
   where
     -- the passages of a page, from its content as loaded, with the lines of
     -- its content

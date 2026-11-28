@@ -6,6 +6,8 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
+import qualified Data.SearchEngine as SE
+import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
@@ -296,6 +298,19 @@ apiSpec = do
     AS.parseQuery "first \"aid  kit\" -baby burns \"open"
       `shouldBe` AS.Query ["first", "aid", "kit", "burns", "open"] ["aid kit", "open"] ["baby"]
     AS.parseQuery " - x" `shouldBe` AS.Query ["-", "x"] [] []
+
+  it "finds the pages of a query among the selected ones, more terms first (findHits)" $ do
+    let page uid text = (mkPage ("s", uid) [] ["public"] False 1) { pageTitle = uid, pagePlainText = text }
+        docs = [ page "a" "the black cat", page "b" "the cat and the dog sleep"
+               , page "c" "a bird", page "d" "a cat that sleeps", page "e" "cat" ]
+        db0 = mkPagesDB docs
+        db = db0 { searchEngine = SE.insertDocs docs (searchEngine db0) }
+        selected = S.fromList [ ("s", u) | u <- ["a", "b", "c", "d"] ]
+        found = AS.findHits db selected English (AS.parseQuery "cat sleep -dog unicorn")
+    -- e is not selected, b has an excluded word; d has both words
+    map (pageUID . AS.hitPage) (AS.foundHits found) `shouldBe` [("s", "d"), ("s", "a")]
+    map snd (AS.foundTerms found) `shouldBe` ["cat", "sleep", "unicorn"]
+    AS.foundMissing found `shouldBe` ["unicorn"]
 
   let searchKiwi docs test =
         withKiwiConfig [] [("bob", "secret", ["family"])] docs $ \_ ss app -> do

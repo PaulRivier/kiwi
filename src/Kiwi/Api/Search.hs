@@ -13,6 +13,9 @@ module Kiwi.Api.Search
   , hasPhrase
   , Passage (..)
   , passages
+  , Found (..)
+  , findHits
+  , SearchAnswer (..)
   , searchText
   ) where
 
@@ -25,9 +28,10 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 
 import qualified Kiwi.Api.Text as AT
-import           Kiwi.Search (alg, wordsTerms)
+import           Kiwi.Search (alg, explainPages, extractTerms, termFields, wordsTerms)
 import           Kiwi.Types
 import           Kiwi.Utils (tshow, countText)
+import qualified Utils.DocIndex.Restricted as RDI
 
 
 -- | A query: its words (those of its phrases included), its exact phrases
@@ -117,16 +121,55 @@ maxPassages = 3
 passageBefore = 8
 passageAfter = 24
 
+-- | What a query finds (see 'findHits')
+data Found = Found
+  { foundTerms :: [(T.Text, T.Text)]  -- ^ the terms of its words, each one with its word
+  , foundMissing :: [T.Text]          -- ^ its words whose terms no page contains
+  , foundHits :: [Hit]                -- ^ the pages found, the best first
+  }
+
+-- | What a query (in this lang) finds among these pages (of the index
+-- given): the union of its terms, the pages with more terms first, then by
+-- score (with few pages, the IDF of a term in half of them or more is 0 or
+-- less, so the score alone could put a page with fewer terms first),
+-- without those that have an excluded word or miss a phrase. The fields of
+-- the terms are only computed for the pages shown (lazily).
+findHits :: PagesDB -> S.Set PageUID -> Lang -> Query -> Found
+findHits db selection lang q = Found terms missing hits
+  where
+    termsOf ws = [ (t, w) | w <- ws, t <- extractTerms (alg lang) w ]
+    terms = termsOf (queryWords q)
+    engine = searchEngine db
+    excluded = S.fromList [ uid | (uid, _, _) <- explainPages engine (map fst $ termsOf $ queryExcluded q) ]
+    candidates = [ c | c@(uid, _, _) <- explainPages engine (map fst terms), S.member uid selection ]
+    found = S.fromList (concat [ ts | (_, _, ts) <- candidates ])
+    missing = [ w | w <- nubOrd (map snd terms)
+                  , not (any (`S.member` found) [ t | (t, w') <- terms, w' == w ]) ]
+    hits = sortOn (\h -> (Down (length $ hitTerms h), Down (hitScore h)))
+           [ Hit p score ts (termFields p ts)
+           | (uid, score, ts) <- candidates, not (S.member uid excluded)
+           , Just p <- [RDI.findDoc (pagesIndex db) uid]
+           , all (hasPhrase p) (queryPhrases q) ]
+
+-- | The answer to a search, before its text (see 'searchText')
+data SearchAnswer = SearchAnswer
+  { saQuery :: T.Text                 -- ^ the query, as written
+  , saLang :: Lang                    -- ^ the lang of its terms
+  , saFound :: Found                  -- ^ what it finds
+  , saResults :: [(Hit, [Passage])]   -- ^ the pages shown, with their passages
+  }
+
 -- | Text of the results: a first line with the number of pages found, the
 -- query and its lang (and the words found in no page), then each page (see
 -- 'AT.pagesText'), its title, the terms it contains (shown by the words of
 -- the query that give them) and where, then on their own lines its day,
 -- tags, size, summary, the given fields (those of "show") and its passages,
 -- and a blank line
-searchText :: T.Text -> Lang -> [(T.Text, T.Text)] -> [T.Text] -> (Page -> [(T.Text, T.Text)])
-           -> Int -> [(Hit, [Passage])] -> T.Text
-searchText query lang terms missing fields total results = T.unlines $ header : concatMap hitLines results
+searchText :: (Page -> [(T.Text, T.Text)]) -> SearchAnswer -> T.Text
+searchText fields (SearchAnswer query lang (Found terms missing hits) results) =
+  T.unlines $ header : concatMap hitLines results
   where
+    total = length hits
     n = length (nubOrd $ map fst terms)
     wordOf t = fromMaybe t (lookup t terms)
     shown = length results
