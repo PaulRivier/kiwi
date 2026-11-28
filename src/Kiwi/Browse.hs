@@ -24,7 +24,7 @@ import qualified Data.Time as Time
 import           Kiwi.Tags (tagToSegments, segmentsToTag)
 import           Kiwi.Types
 import           Kiwi.Url (contextParams, renderParams)
-import           Kiwi.Utils (readCustomValue)
+import           Kiwi.Utils (readCustomValue, tshow)
 import qualified Utils.DocIndex as DI
 
 
@@ -102,10 +102,10 @@ browseUrl ctx r = T.append "/browse" $ renderParams $
     fieldParam (FieldCustom n) = Just $ T.append "m." n
     fieldParam _ = Nothing
     keyParam (KeyText t) = Just t
-    keyParam (KeyInt i) = Just $ T.pack $ show i
+    keyParam (KeyInt i) = Just $ tshow i
     keyParam (KeyDay d) = Just $ T.pack $ Time.showGregorian d
     keyParam (KeyBool b) = Just $ if b then "true" else "false"
-    keyParam (KeyLang l) = Just $ T.toLower $ T.pack $ show l
+    keyParam (KeyLang l) = Just $ T.toLower $ tshow l
     keyParam _ = Nothing
 
 -- | Decode the parameters of a browse URL (see 'BrowseAllReq'). Custom
@@ -139,20 +139,11 @@ decodeReq cmcs = foldM addParam M.empty
     -- 'readCustomValue'), an empty one is invalid
     nonEmpty f t = if T.null t then Nothing else f t
 
-    -- readCustom CmtText = readText
-    -- readCustom CmtInt = fmap KeyInt . readMaybe . T.unpack
-    -- readCustom CmtDate = fmap KeyDay .
-    --   Time.parseTimeM False Time.defaultTimeLocale "%Y-%-m-%-d" . T.unpack
-    -- readCustom CmtBool = \b -> case b of
-    --   "true" -> Just $ KeyBool True
-    --   "false" -> Just $ KeyBool False
-    --   _ -> Nothing
-
 showKeyLabel :: DocIndexKey -> T.Text
 showKeyLabel k = case k of
   KeyText t -> t
-  KeyInt i -> T.pack $ show i
-  KeyDay d -> T.pack $ show d
-  KeyBool b -> T.pack $ show b
-  KeyLang l -> T.pack $ show l
-  KeyPairText p -> T.pack $ show p
+  KeyInt i -> tshow i
+  KeyDay d -> tshow d
+  KeyBool b -> tshow b
+  KeyLang l -> tshow l
+  KeyPairText p -> tshow p

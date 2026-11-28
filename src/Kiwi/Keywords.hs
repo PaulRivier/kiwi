@@ -14,6 +14,7 @@ module Kiwi.Keywords
   , maxKeywords      -- exported for tests
   ) where
 
+import           Data.Char (isDigit)
 import           Data.FileEmbed (embedFileRelative)
 import           Data.List (sortOn)
 import qualified Data.Map.Strict as M
@@ -147,9 +148,8 @@ bestTerms n docs weights = case scored of
       , not (quantity t) ]
     idf t = log (fromIntegral n / fromIntegral (max 1 $ M.findWithDefault 1 t docs)) :: Double
     quantity t = case T.uncons t of
-      Just (c, _) | isDigit' c -> T.all (\x -> isDigit' x || x `elem` ("abcdefghijklmnopqrstuvwxyz.," :: String)) t
+      Just (c, _) | isDigit c -> T.all (\x -> isDigit x || x `elem` ("abcdefghijklmnopqrstuvwxyz.," :: String)) t
       _ -> False
-    isDigit' c = c >= '0' && c <= '9'
 
 -- | Stop words of a lang (lower case, without accents), none for the langs
 -- without a list. Lists of stopwords-iso (MIT, see @static/stopwords@).

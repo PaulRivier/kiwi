@@ -43,6 +43,7 @@ import qualified Kiwi.PagesDB as DB
 import           Kiwi.Theme (serveTheme)
 import           Kiwi.Types
 import           Kiwi.Utils (timeIO)
+import qualified Kiwi.Utils as U
 import           Paths_kiwi (version)
 
 
@@ -63,8 +64,7 @@ kiwiServer cfp c logLevel onReload = do
     { outputFormat = DetailedWithSettings defaultDetailedSettings
         { useColors = False
         , mModifyParams = Just hidePassword } }
-  let runActionToIO m = runReaderT (runServerM m) ss
-      -- no scotty startup banner
+  let -- no scotty startup banner
       opts = defaultOptions { verbose = 0
                             , settings = maybe id (setHost . fromString) (Conf.bind c) $
                                          setPort (Conf.port c) $
@@ -73,7 +73,7 @@ kiwiServer cfp c logLevel onReload = do
       listening = logger' L.Info $ T.pack $ concat
         [ "listening on ", maybe "port " (++ ":") (Conf.bind c), show (Conf.port c) ]
   api <- apiApp ss
-  scottyOptsT opts runActionToIO $ do
+  scottyOptsT opts (runIn ss) $ do
     when (logLevel == L.Debug) $ middleware requestLogger
     kiwiRoute ss api
   where
@@ -88,9 +88,15 @@ kiwiServer cfp c logLevel onReload = do
 kiwiApp :: ServerState -> IO Wai.Application
 kiwiApp ss = do
   api <- apiApp ss
-  scottyAppT defaultOptions { verbose = 0 }
-             (\m -> runReaderT (runServerM m) ss)
-             (kiwiRoute ss api)
+  scottyAppT defaultOptions { verbose = 0 } (runIn ss) (kiwiRoute ss api)
+
+-- | An action of the server, with its state
+runIn :: ServerState -> ServerM a -> IO a
+runIn ss m = runReaderT (runServerM m) ss
+
+-- | The page of the path of the request (":source/:uid")
+pageInPath :: ActM PageUID
+pageInPath = (,) <$> pathParam "source" <*> pathParam "uid"
 
 
 -- | The routes of a kiwi, given the application of its API (see 'apiApp')
@@ -104,10 +110,9 @@ kiwiRoute ss api = do
   -- exceptions of the actions (redirections are not exceptions for it)
   defaultHandler $ Handler $ withLogin . serveError
   get "/" $ redirect "/browse"
-  get "/page/:source/:pId" $ do
-    source <- pathParam "source"
-    pId <- pathParam "pId"
-    withLogin $ withContext $ withETag $ servePage (source, pId)
+  get "/page/:source/:uid" $ do
+    uid <- pageInPath
+    withLogin $ withContext $ withETag $ servePage uid
   get "/browse" $ withLogin $ withContext $ withETag $ queryParams >>= serveBrowseAll
   get "/search" $ withLogin $ withContext $ withETag $ do
     -- without query, the search form is displayed
@@ -132,11 +137,10 @@ kiwiRoute ss api = do
       pId <- formParam "page-id"
       serveEditPage ed (source, pId)
   -- edition of the pages in the browser, with the write right
-  get "/edit/:source/:pId" $ withLogin $ do
-    source <- pathParam "source"
-    pId <- pathParam "pId"
+  get "/edit/:source/:uid" $ withLogin $ do
+    uid <- pageInPath
     line <- queryParamMaybe "line"
-    serveEditor (source, pId) line
+    serveEditor uid line
   post "/save-page" $ withLogin $ do
     uid <- pageParams
     meta <- textParam "meta"
@@ -149,10 +153,7 @@ kiwiRoute ss api = do
     uid <- pageParams
     textParam "body" >>= servePreview uid
   -- deletion of a page in the browser, with the admin right on it
-  get "/delete/:source/:pId" $ withLogin $ do
-    source <- pathParam "source"
-    pId <- pathParam "pId"
-    serveDeletePage (source, pId)
+  get "/delete/:source/:uid" $ withLogin $ pageInPath >>= serveDeletePage
   post "/delete-page" $ withLogin $ do
     source <- formParam "source"
     pId <- formParam "id"
@@ -169,8 +170,7 @@ kiwiRoute ss api = do
     name <- queryParam "name"
     serveNewFile source page name
   post "/delete-file/:source/:uid" $ withLogin $ do
-    source <- pathParam "source"
-    uid <- pathParam "uid"
+    (source, uid) <- pageInPath
     page <- pageQuery
     serveDeleteFile source uid page
   -- creation of a page in the browser, in a source where the user can write
@@ -193,8 +193,8 @@ kiwiRoute ss api = do
     content <- textParam "body"
     serveSuggestPath source meta content
   get  "/login" $ withLogin serveLogin
-  post "/login" $ logUserIn
-  post "/logout" $ logUserOut
+  post "/login" logUserIn
+  post "/logout" logUserOut
 
   -- the API, with a token (see "Kiwi.Api"), and the MCP of the agents
   apiRoute
@@ -206,8 +206,7 @@ kiwiRoute ss api = do
 
   -- the files of the sources linked by the pages, by uid (see 'serveFile')
   get "/file/:source/:uid" $ do
-    source <- captureParam "source"
-    uid <- captureParam "uid"
+    (source, uid) <- pageInPath
     withLogin $ serveFile source uid
 
   notFound $ withLogin serveNotFound
@@ -222,7 +221,7 @@ kiwiRoute ss api = do
     -- the page of the editor that sends a file, none (or empty) for a new page
     pageQuery = mfilter (not . T.null) <$> queryParamMaybe "page"
     -- browsers send the text of a textarea with CRLF line endings
-    textParam name = T.replace "\r\n" "\n" <$> formParam name
+    textParam name = U.lfOnly <$> formParam name
     -- a part of the path of a new page, cleaned once trimmed, Nothing when
     -- empty before
     pathPart clean name =
@@ -247,15 +246,13 @@ apiRoute = do
   post "/api/metadata" $ withToken apiMetadata
   where
     pageRoute handler = do
-      source <- pathParam "source"
-      uid <- pathParam "uid"
+      (source, uid) <- pageInPath
       withToken $ handler source uid
 
 -- | The API alone, as an application, for the tools of the MCP (see
 -- 'serveMcp')
 apiApp :: ServerState -> IO Wai.Application
-apiApp ss = scottyAppT defaultOptions { verbose = 0 }
-                       (\m -> runReaderT (runServerM m) ss)
+apiApp ss = scottyAppT defaultOptions { verbose = 0 } (runIn ss)
                        (defaultHandler (Handler $ withLogin . serveError) >> apiRoute)
 
 -- | GET and DELETE /mcp: no stream from the server, no session
@@ -290,8 +287,7 @@ reloadKiwi ss = do
 -- | Reloads are serialized by pagesDBLock, so that two concurrent reloads
 -- can not overwrite each other. Readers are never blocked.
 updateDB :: ServerState -> IO ()
-updateDB ss = do
-  withMVar (pagesDBLock ss) $ \_ -> DB.reloadPages ss
+updateDB ss = withMVar (pagesDBLock ss) $ \_ -> DB.reloadPages ss
 
 
 initServerState :: FP.FilePath -> Conf.KiwiConfig -> L.Logger -> IO ServerState
@@ -327,7 +323,7 @@ initServerState cfp conf logger' = do
     , contentDir = contentDir'
     , kiwiDir    = kiwiDir'
     , editorCommand = Conf.editor conf
-    , uiLang       = findInterfaceLang (Conf.uiLang conf)
+    , uiLang       = Conf.uiLang conf
     , kiwiPort     = Conf.port conf
     , accounts     = accR
     , accountsLock = accLock
@@ -343,27 +339,3 @@ initServerState cfp conf logger' = do
     , maxUploadSize = Conf.maxUploadSize conf * 1024 * 1024
     , logger       = logger'
   }
-  where
-    findInterfaceLang :: UI_Lang -> UI_Lang
-    findInterfaceLang UI_French = UI_French
-    findInterfaceLang _         = UI_English
-
-
--- The files of the sources were served from their images and files folders,
--- without access control; they are now served by 'serveFile'.
--- serveStatic :: Static.CacheContainer -> [(String, FP.FilePath)] -> WebM ()
--- serveStatic cache parts =
---   let opts = Static.defaultOptions { Static.cacheContainer = cache }
---       basePolicy = mconcat [ Static.noDots
---                            , Static.isNotAbsolute
---                            , Static.predicate (not . isInfixOf "/.")
---                            ]
---       contentPolicies = map (\(url,path) -> contentPolicy url path) parts
---       policy = basePolicy >-> foldl1 (<|>) contentPolicies
---   in middleware $
---      Static.staticPolicyWithOptions opts policy
---   where
---     contentPolicy url fspath = mconcat [ Static.policy (stripPrefix url)
---                                        , Static.addBase fspath ]
-
-

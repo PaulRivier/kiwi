@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- | Accounts, passwords, sessions and the session cookie
 module Kiwi.Auth
   ( -- * Sessions
@@ -28,6 +30,7 @@ module Kiwi.Auth
   , verifyLogin          -- exported for tests
   , hashPassword
   , isAdmin
+  , loginIsAdmin
   , pageAccessLevel
   , accessLevel
   , readableQuery
@@ -77,7 +80,7 @@ import qualified Web.Scotty.Cookie as CK
 
 import qualified Kiwi.Log as Log
 import           Kiwi.Types
-import           Kiwi.Utils (asksK, getFileContent)
+import           Kiwi.Utils (asksK, getFileContent, tshow)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
 
@@ -129,7 +132,7 @@ newSession a = Session (accountId a) (saltFingerprint $ accountSalt a)
 -- SHA-256 of the token of the cookie, so that reading the file does not
 -- give the tokens. The token is random and long, a fast hash is enough.
 hashToken :: T.Text -> T.Text
-hashToken = T.pack . show . hashWith SHA256 . TE.encodeUtf8
+hashToken = tshow . hashWith SHA256 . TE.encodeUtf8
 
 -- | A new random session token, for the cookie
 newSessionToken :: IO T.Text
@@ -261,7 +264,7 @@ newApiToken a = do
 -- characters of the name only. Cookies do not depend on the port, so that
 -- two kiwis of the same host need different names.
 cookieName :: T.Text -> Int -> T.Text
-cookieName name port' = T.concat ["kiwi-", T.filter isAlphaNum name, "-", T.pack (show port')]
+cookieName name port' = T.concat ["kiwi-", T.filter isAlphaNum name, "-", tshow port']
 
 getCookieName :: ActM T.Text
 getCookieName = cookieName <$> asksK kiwiName <*> asksK kiwiPort
@@ -349,9 +352,12 @@ isAdmin = loginIsAdmin <$> asksK (login . requestState)
 
 -- | Whether the user is logged in, and in the "admin" group
 loginIsAdmin :: Maybe Login -> Bool
-loginIsAdmin loginM = case loginM of
-  Nothing -> False
-  Just l -> elem "admin" (loginGroups l)
+loginIsAdmin = maybe False (elem "admin" . loginGroups)
+
+-- | The groups that give the user their rights: "public" (everyone), and
+-- those of their account once logged in
+readerGroups :: Maybe Login -> [T.Text]
+readerGroups loginM = "public" : maybe [] loginGroups loginM
 
 -- | Right of the user on the page, if any: the highest one of their groups
 -- in the access of the page ("public" for everyone), every right for
@@ -365,10 +371,9 @@ pageAccessLevel db loginM p = cap <$> accessLevel loginM (pageAccess p)
 accessLevel :: Maybe Login -> Access -> Maybe AccessLevel
 accessLevel loginM access
   | loginIsAdmin loginM = Just AccessAdmin
-  | otherwise = case [ l | (g, l) <- access, g `elem` groups ] of
+  | otherwise = case [ l | (g, l) <- access, g `elem` readerGroups loginM ] of
       [] -> Nothing
       ls -> Just (maximum ls)
-  where groups = "public" : maybe [] loginGroups loginM
 
 -- | The pages the user can read, archived or not: "public" ones for anonymous
 -- users, those of their groups too once logged in, all of them for admins
@@ -381,7 +386,7 @@ readableAnyArchiveQuery :: Maybe Login -> DI.Query MetaField DocIndexKey
 readableAnyArchiveQuery loginM
   -- every page is in the archive field
   | loginIsAdmin loginM = U.qHasField FieldArchive
-  | otherwise = U.qAny FieldAccess ("public" : maybe [] loginGroups loginM :: [T.Text])
+  | otherwise = U.qAny FieldAccess (readerGroups loginM)
 
 
 -- | Random alphanumeric text of length l, from a cryptographically
@@ -489,12 +494,11 @@ validateLogin l
 parseGroups :: T.Text -> Either String [T.Text]
 parseGroups t =
   let groups = map T.strip $ T.splitOn "," t
-  in case () of
-    _ | all T.null groups -> Left "at least one group is needed"
-      | any T.null groups -> Left "a group name can not be empty"
-      | any (T.any (== ':')) groups -> Left "a group name can not contain ':'"
-      | any (T.any (not . isPrint)) groups -> Left "a group name can not contain control characters"
-      | otherwise -> Right groups
+  in if | all T.null groups -> Left "at least one group is needed"
+        | any T.null groups -> Left "a group name can not be empty"
+        | any (T.any (== ':')) groups -> Left "a group name can not contain ':'"
+        | any (T.any (not . isPrint)) groups -> Left "a group name can not contain control characters"
+        | otherwise -> Right groups
 
 
 -- | Write a file atomically, only readable by its owner: the content goes

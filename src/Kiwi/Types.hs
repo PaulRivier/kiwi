@@ -1,5 +1,3 @@
-{-# LANGUAGE GeneralizedNewtypeDeriving, FlexibleInstances, DerivingStrategies #-}
-
 module Kiwi.Types
   ( -- * Server
     ServerState(..)
@@ -24,6 +22,8 @@ module Kiwi.Types
   , Access
   , Page(..)
   , PageUID
+  , SourceName
+  , FileKey
   , TagId
   , TagSegments
   , PandocPage(..)
@@ -66,7 +66,6 @@ import           Data.Maybe (mapMaybe)
 import           Data.SearchEngine
 import qualified Data.Set as S
 import qualified Data.Text as T
--- import qualified Data.Text.Lazy as TL
 import qualified Data.Time as Time
 import qualified System.FilePath as FP
 import qualified Text.Pandoc.Definition as PD
@@ -130,7 +129,6 @@ instance Show Account where
                   , show (accountGroups a) ]
 
 -- | User of a request
--- type Login = (T.Text, [T.Text], Time.UTCTime)
 data Login =
   Login { loginUser   :: T.Text         -- ^ user id
         , loginGroups :: [T.Text]       -- ^ current groups of the account
@@ -166,8 +164,6 @@ newtype ServerM a = ServerM { runServerM :: ReaderT ServerState IO a }
   deriving (Applicative, Functor, Monad, MonadIO, MonadReader ServerState, MonadUnliftIO)
 
 
--- type WebM a = ScottyT TL.Text ServerM a
--- type ActM a = ActionT TL.Text ServerM a
 type WebM a = ScottyT ServerM a
 type ActM a = ActionT ServerM a
 
@@ -177,15 +173,14 @@ data PagesDB =
           , sourcesConfig :: [SourceConfig]
           -- | the sources: the folders of the content folder (not hidden)
           -- at the last load, those without page included, with their mode
-          , dbSources :: M.Map T.Text SourceMode
+          , dbSources :: M.Map SourceName SourceMode
           , dbGeneration :: Int  -- ^ number of loads (see 'Kiwi.PagesDB.updatePagesDB')
           -- | files that are not loaded: (source, path in its pages folder,
           -- reason), by source then path
-          , loadErrors :: [(T.Text, FP.FilePath, T.Text)]
+          , loadErrors :: [(SourceName, FP.FilePath, T.Text)]
           -- | (source, uid) of the files of the sources that are not pages
           -- (see "Kiwi.Files"), and their path from the top of their source
-          , sourceFiles :: M.Map (T.Text, T.Text) FP.FilePath
-          -- , lastUpdate :: Time.UTCTime
+          , sourceFiles :: M.Map FileKey FP.FilePath
           , pagesIndex :: RDI.RestrictedDocIndex Page PageUID MetaField DocIndexKey
           , searchEngine :: PageSearchEngine
           -- | what the update of the keywords of the pages needs (see
@@ -210,7 +205,6 @@ data Keyword = Keyword { keywordStem :: !T.Text, keywordWord :: !T.Text }
   deriving (Eq, Show)
 
 
-
 data MetaField = FieldSource
                | FieldTag
                | FieldAccess
@@ -221,7 +215,6 @@ data MetaField = FieldSource
                | FieldKeyword  -- ^ stems of the keywords (see 'pageKeywords')
                | FieldCustom T.Text
   deriving (Show, Read, Eq, Ord)
-
 
 
 -- | Metadata of a header (see "Kiwi.Meta"): absent fields are 'Nothing'. The
@@ -263,7 +256,6 @@ data Page =
   Page { pageUID  :: !PageUID   -- ^ (source, uid of the page), used for routing
        , pageAbsoluteFSPath :: !FP.FilePath  -- ^ path to file, absolute
        , pageMTime :: !Time.UTCTime -- ^ time of file modification from filesystem
-       -- , pageText :: !T.Text   -- ^ text of the file, metadata included
        , pageBody :: !T.Text   -- ^ markdown content of the file, without its header
        , pageContentSize :: !Int  -- ^ characters of 'pageBody' (content_size of the API)
        , pageContentLines :: !Int  -- ^ lines of 'pageBody' (content_size of the API)
@@ -292,9 +284,16 @@ data Page =
   deriving (Show)
 
 
-type PageUID = (T.Text, T.Text) -- ^ (source, uid), unique
+-- | Name of a source: the name of its folder, at the top of the content
+type SourceName = T.Text
 
--- type PageSet = S.Set Page
+-- | A page: its source and its uid, unique
+type PageUID = (SourceName, T.Text)
+
+-- | A file of a source that is not a page (see "Kiwi.Files"): its source and
+-- its uid, unique (apart from the uids of the pages)
+type FileKey = (SourceName, T.Text)
+
 type TagId = T.Text
 type TagSegments = [TagId]
 
@@ -330,7 +329,7 @@ data CustomMetaConfig =
   deriving (Show)
 
 data SourceConfig = 
-  SourceConfig { scSourceName :: T.Text
+  SourceConfig { scSourceName :: SourceName
                , scAccess :: Maybe Access  -- ^ default access of the pages
                , scLang :: Maybe LangSetting  -- ^ default lang of the pages
                , scReadOnly :: Bool  -- ^ read-only: kiwi writes no file there
@@ -347,14 +346,6 @@ data SourceMode = ReadOnly | WriteAllowed
 
 data CustomMetaType = CmtText | CmtInt | CmtDate | CmtBool
   deriving (Eq, Show)
-
--- instance Read CustomMetaType where
---   readsPrec _ s = case (trimStr $ map toLower s) of
---     "text"   -> [(CmtText, "")]
---     "int"    -> [(CmtInt, "")]
---     "date"   -> [(CmtDate, "")]
---     "bool"   -> [(CmtBool, "")]
---     _        -> []
 
 -- | Type of a custom metadata in the config: text, int, date or bool
 parseCustomMetaType :: T.Text -> Either String CustomMetaType
@@ -375,8 +366,6 @@ data DocIndexKey = KeyText T.Text
 class Ord k => FieldKey k where
   toKey :: k -> DocIndexKey
   fromKey :: DocIndexKey -> Maybe k
-  -- toKeys :: [k] -> [DocIndexKey]
-  -- toKeys = map toKey
   fromKeys :: [DocIndexKey] -> [k]
   fromKeys = mapMaybe fromKey
 
@@ -411,7 +400,6 @@ instance FieldKey (T.Text,T.Text) where
   fromKey _ = Nothing
 
 
-
 -- Search Engine
 
 -- | Pages are indexed with the plain text of their content
@@ -427,19 +415,6 @@ data PageField = TitleField
 -- Config, locales ...
 data TocSetting = TocOn | TocOff | TocAuto
   deriving (Eq, Ord, Show)
-
--- -- | Value of the setting, as given to templates
--- tocSettingValue :: TocSetting -> T.Text
--- tocSettingValue TocOn = "on"
--- tocSettingValue TocOff = "off"
--- tocSettingValue TocAuto = "auto"
-
--- instance Read TocSetting where
---   readsPrec _ s = case (trimStr $ map toLower s) of
---     "on" -> [(TocOn, "")]
---     "off" -> [(TocOff, "")]
---     "auto" -> [(TocAuto, "")]
---     _         -> []
 
 -- | toc setting of the config: on, off or auto
 parseTocSetting :: T.Text -> Either String TocSetting
@@ -479,26 +454,6 @@ baseLang :: LangSetting -> Lang
 baseLang (LangFixed l) = l
 baseLang (LangAuto l)  = l
 
-
--- instance Read Lang where
---   readsPrec _ s = case (trimStr $ map toLower s) of
---     "danish" -> [(Danish, "")]
---     "dutch" -> [(Dutch, "")]
---     "english" -> [(English, "")]
---     "finnish" -> [(Finnish, "")]
---     "french" -> [(French, "")]
---     "german" -> [(German, "")]
---     "hungarian" -> [(Hungarian, "")]
---     "italian" -> [(Italian, "")]
---     "norwegian" -> [(Norwegian, "")]
---     "portuguese" -> [(Portuguese, "")]
---     "romanian" -> [(Romanian, "")]
---     "russian" -> [(Russian, "")]
---     "spanish" -> [(Spanish, "")]
---     "swedish" -> [(Swedish, "")]
---     "turkish" -> [(Turkish, "")]
---     _         -> []
-
 -- | Lang name, in lower case (danish … turkish)
 parseLang :: T.Text -> Either String Lang
 parseLang = parseChoice "lang" [ (langName l, l) | l <- [minBound .. maxBound] ]
@@ -530,16 +485,9 @@ data UI_Lang = UI_French
              | UI_English
   deriving (Eq, Show)
 
--- instance Read UI_Lang where
---   readsPrec _ s = case (trimStr $ map toLower s) of
---     "french" -> [(UI_French, "")]
---     "english" -> [(UI_English, "")]
---     _         -> []
-
 -- | ui-lang setting of the config: english or french
 parseUILang :: T.Text -> Either String UI_Lang
 parseUILang = parseChoice "ui-lang" [("english", UI_English), ("french", UI_French)]
-
 
 
 data Locales = Locales
@@ -653,14 +601,8 @@ data Locales = Locales
   , loc_MetaScriptHelp :: T.Text
   , loc_Check :: T.Text
   , loc_Apply :: T.Text
-  -- , loc_TimeLocale :: Time.TimeLocale
   }
   deriving (Show)
-
-
--- trimStr :: String -> String
--- trimStr = f . f
---   where f = reverse . dropWhile isSpace
 
 -- | One of the given names, ignoring case and the spaces around. The error
 -- message gives the allowed names.

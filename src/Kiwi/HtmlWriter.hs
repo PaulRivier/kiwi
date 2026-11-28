@@ -29,7 +29,7 @@ import           Lucid.Base (commuteHtmlT2, makeAttributes)
 import qualified Text.Pandoc.Definition as PD
 
 import           Kiwi.Types (PageUID)
-import           Kiwi.Utils (inlinesText)
+import           Kiwi.Utils (inlinesText, tshow)
 
 
 -- | Footnotes met so far, by number (from 1)
@@ -40,7 +40,6 @@ type PageLookup = PageUID -> Maybe (Maybe T.Text)
 
 -- | The rendering reads the pages that exist, and collects the footnotes
 type W = HtmlT (ReaderT PageLookup (State Notes))
-
 
 
 -- | The document, with the links to the pages that do not exist (according
@@ -70,7 +69,7 @@ lineKey :: T.Text
 lineKey = "kiwi-line"
 
 -- | Class of the links to pages that do not exist, and to files that can not
--- be served (see 'Kiwi.Pandoc.fileTarget')
+-- be served (see 'Kiwi.Pandoc.walkDoc')
 brokenLinkClass :: T.Text
 brokenLinkClass = "kiwi-link-broken"
 
@@ -96,12 +95,6 @@ attrs (ident, classes, kvs) =
   [id_ ident | not (T.null ident)]
     ++ [class_ (T.unwords classes) | not (null classes)]
     ++ [makeAttributes (if k == lineKey then "data-line" else k) v | (k, v) <- kvs]
-
-showT :: Show a => a -> T.Text
-showT = T.pack . show
-
--- unsupported :: T.Text -> W ()
--- unsupported feature = div_ $ toHtml ("UNSUPPORTED FEATURE: " <> feature)
 
 
 --------------------------------------------------------------------------------
@@ -134,7 +127,7 @@ blockWith ex blk = case blk of
   PD.RawBlock fmt raw -> rawBlockToHtml ex fmt raw
   PD.BlockQuote bs -> blockquote_ ex (blocksToHtml bs)
   PD.OrderedList (start, _, _) items ->
-    ol_ ([start_ (showT start) | start /= 1] ++ ex) (mapM_ (li_ . blocksToHtml) items)
+    ol_ ([start_ (tshow start) | start /= 1] ++ ex) (mapM_ (li_ . blocksToHtml) items)
   PD.BulletList items -> ul_ ex (mapM_ (li_ . blocksToHtml) items)
   PD.DefinitionList items -> dl_ ex (mapM_ defItemToHtml items)
   PD.Header lvl attr ils -> headerTag lvl (attrs attr ++ ex) (inlinesToHtml ils)
@@ -208,7 +201,7 @@ colgroupToHtml colspecs
   where
     colAttrs PD.ColWidthDefault = []
     colAttrs (PD.ColWidth w) =
-      [style_ ("width: " <> showT (round (w * 100) :: Int) <> "%;")]
+      [style_ ("width: " <> tshow (round (w * 100) :: Int) <> "%;")]
 
 -- The 'PD.Alignment' lists below are the alignments of the columns.
 
@@ -257,7 +250,7 @@ cellToHtml kind colAlign (PD.Cell (ident, classes, kvs) cellAlign (PD.RowSpan rs
       PD.AlignRight -> ["align-right"]
       PD.AlignCenter -> ["align-center"]
       PD.AlignDefault -> []
-    spans = [rowspan_ (showT rs) | rs /= 1] ++ [colspan_ (showT cs) | cs /= 1]
+    spans = [rowspan_ (tshow rs) | rs /= 1] ++ [colspan_ (tshow cs) | cs /= 1]
 
 
 --------------------------------------------------------------------------------
@@ -289,9 +282,9 @@ inlineToHtml il = case il of
     (attr', summary) <- linkAttr attr
     -- the title of the link, then the summary of its page, on two lines
     let title' = T.intercalate "\n" $ filter (not . T.null) [title, fromMaybe "" summary]
-    -- a broken link to a file has no target (see 'Kiwi.Pandoc.fileTarget')
+    -- a broken link to a file has no target (see 'Kiwi.Pandoc.walkDoc')
     a_ ([href_ url | not (T.null url)] ++ titleAttr title' ++ attrs attr') (inlinesToHtml ils)
-  PD.Image attr ils target -> imageToHtml attr (inlinesToPlain ils) target
+  PD.Image attr ils target -> imageToHtml attr (inlinesText ils) target
   PD.Note bs -> noteToHtml bs
   PD.Span attr ils -> span_ (attrs attr) (inlinesToHtml ils)
 
@@ -302,17 +295,13 @@ imageToHtml attr alt (url, title) =
 titleAttr :: T.Text -> [Attributes]
 titleAttr t = [title_ t | not (T.null t)]
 
--- The text of inlines, at any depth, without formatting (for alt attributes)
-inlinesToPlain :: [PD.Inline] -> T.Text
-inlinesToPlain = inlinesText
-
 
 --------------------------------------------------------------------------------
 -- Footnotes
 
 noteId, noteRefId :: Int -> T.Text
-noteId n = "fn" <> showT n
-noteRefId n = "fnref" <> showT n
+noteId n = "fn" <> tshow n
+noteRefId n = "fnref" <> tshow n
 
 -- Stores the content of the note under the next number, and renders the
 -- reference: <a href="#fn1" id="fnref1" class="footnote-ref">1</a>
@@ -321,7 +310,7 @@ noteToHtml bs = do
   n <- gets ((+ 1) . M.size)
   modify (M.insert n bs)
   a_ [href_ ("#" <> noteId n), id_ (noteRefId n), class_ "footnote-ref"]
-    (toHtml (showT n))
+    (toHtml (tshow n))
 
 -- <section class="footnotes"><ol><li id="fn1">…</li>…</ol></section>
 --

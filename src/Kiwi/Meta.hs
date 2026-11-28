@@ -19,6 +19,7 @@ module Kiwi.Meta
   , parseHeader
   , writeHeader
   , writePage
+  , writeTags
   , unknownMetaKeys
   , invalidMetaValues
   , parseHeaderFields  -- exported for tests
@@ -38,7 +39,7 @@ import qualified Data.Text as T
 import           Kiwi.Tags (splitMeta, splitTags, tagToSegments)
 import           Kiwi.Types
 import           Kiwi.Utils (splitOnFirst, parseLangSetting, parseBool, readCustomValue,
-                             showCustomValue, showLangSetting, nodup)
+                             showCustomValue, showLangSetting, nubSort, escapeChars)
 
 
 -- | Metadata without any field
@@ -81,7 +82,7 @@ clearMeta keys = filterMeta (`notElem` keys)
 
 -- | Keys of the fields of the metadata, valid or not
 metaKeys :: MetaData -> [T.Text]
-metaKeys m = nodup $
+metaKeys m = nubSort $
   [ k | (k, True) <- [ ("uid", isJust $ metaUid m)
                      , ("previous-uids", isJust $ metaPreviousUids m)
                      , ("title", isJust $ metaTitle m), ("summary", isJust $ metaSummary m)
@@ -257,7 +258,7 @@ writeHeader cmc m = T.unlines $ concat
   [ line "title" (metaTitle m)
   , line "summary" (metaSummary m)
   , line "uid" (metaUid m)
-  , line "previous-uids" (T.intercalate ", " . map (escape ",") <$> metaPreviousUids m)
+  , line "previous-uids" (T.intercalate ", " . map (escapeChars ",") <$> metaPreviousUids m)
   , line "tags" (writeTags <$> metaTags m)
   , let invalid = other "access"
     in case metaAccess m of
@@ -280,9 +281,9 @@ writeHeader cmc m = T.unlines $ concat
       Nothing -> map (field k) (other k)
     custom c =
       let n = cmcName c
-          values = [ escape "," (showCustomValue v)
+          values = [ escapeChars "," (showCustomValue v)
                    | cmd <- metaCustom m, cmdName cmd == n, v <- cmdKeys cmd ]
-          invalid = map (escape ",") (other n)
+          invalid = map (escapeChars ",") (other n)
       in if any ((== n) . cmdName) (metaCustom m) || not (null invalid)
          then [field n (T.intercalate ", " (values ++ invalid))]
          else []
@@ -290,8 +291,6 @@ writeHeader cmc m = T.unlines $ concat
       AccessRead  -> ""
       AccessWrite -> ":w"
       AccessAdmin -> ":a"
-    escape cs = T.concatMap (\ch -> if ch `elem` T.unpack cs then T.pack ['\\', ch]
-                                    else T.singleton ch)
 
 
 -- | Text of a tags field, read back by 'splitTags': the tags without
@@ -300,7 +299,7 @@ writeHeader cmc m = T.unlines $ concat
 -- "a > b > {c, d}, e". A tag that is the prefix of others is written before
 -- them ("a, a > {b, c}"): the syntax has no empty alternative.
 writeTags :: [TagId] -> T.Text
-writeTags = T.intercalate ", " . go . nodup . filter (not . null) . map tagToSegments
+writeTags = T.intercalate ", " . go . nubSort . filter (not . null) . map tagToSegments
   where
     -- sorted, distinct, non-empty segments
     go :: [TagSegments] -> [T.Text]
@@ -314,8 +313,7 @@ writeTags = T.intercalate ", " . go . nodup . filter (not . null) . map tagToSeg
                      [r] -> [escape s <> " > " <> r]
                      rs  -> [escape s <> " > {" <> T.intercalate ", " rs <> "}"]
       _ -> []
-    escape = T.concatMap (\ch -> if ch `elem` [',', '>', '{', '}'] then T.pack ['\\', ch]
-                                 else T.singleton ch)
+    escape = escapeChars ",>{}"
 
 
 -- | Fields of a header: key and values of its lines. Each line is a field

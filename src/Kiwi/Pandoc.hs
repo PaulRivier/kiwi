@@ -1,7 +1,3 @@
-{-# LANGUAGE FlexibleContexts #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE AllowAmbiguousTypes #-}
-
 module Kiwi.Pandoc
   ( loadPageIO
   , pageDoc
@@ -17,7 +13,8 @@ module Kiwi.Pandoc
 
 import           Control.Applicative ((<|>))
 import           Control.Exception (IOException, evaluate, try)
-import           Control.Monad (mfilter)
+import           Control.Monad (mfilter, void)
+import           Data.Bifunctor (first)
 import qualified Commonmark as Cm
 import qualified Commonmark.Extensions as CmEx
 import qualified Commonmark.Pandoc as CmP
@@ -35,11 +32,9 @@ import qualified Data.Time as Time
 import qualified System.Directory as D
 import qualified System.FilePath as FP
 import           System.IO.Error (ioeGetErrorString)
--- import qualified Text.Pandoc as P
 import qualified Text.Pandoc.Builder as PB
 import qualified Text.Pandoc.Definition as PD
 import qualified Text.Pandoc.Walk as PW
--- import qualified Text.Pandoc.Shared as PS
 
 import           Kiwi.Files (isFileUid, isImagePath)
 import           Kiwi.HtmlWriter (pageTargetAttrs, lineKey, brokenLinkClass)
@@ -50,13 +45,13 @@ import           Kiwi.Types
 import           Kiwi.Tags (normalizeTag)
 import qualified Kiwi.Url as Url
 import qualified Kiwi.Utils as U
-
+import           Kiwi.Utils (tshow)
 
 
 -- | A page from the text of its file: its header is read once, here, and
 -- merged over the given defaults. Fails when the header is invalid (see
 -- 'Kiwi.Meta.splitPage'), or the markdown unreadable.
-loadPage :: FP.FilePath -> T.Text -> T.Text -> MetaData -> [CustomMetaConfig] ->
+loadPage :: FP.FilePath -> T.Text -> SourceName -> MetaData -> [CustomMetaConfig] ->
             Either String PandocPage
 loadPage path c source md cmc = do
     (header, content) <- splitPage cmc c
@@ -69,7 +64,7 @@ loadPage path c source md cmc = do
 -- 'walkDoc', given the files of the source by uid), the links to other
 -- pages, and the files linked. With lines, each top-level block is wrapped
 -- in a div holding its first line in the content (see 'lineKey').
-loadDoc :: Bool -> FP.FilePath -> T.Text -> (T.Text -> Maybe FP.FilePath) ->
+loadDoc :: Bool -> FP.FilePath -> SourceName -> (T.Text -> Maybe FP.FilePath) ->
            T.Text -> Either String (PD.Pandoc, [PageUID], [T.Text])
 loadDoc withLines path source files content =
     -- the last row of a table is not read as a row without a newline after
@@ -86,7 +81,7 @@ loadDoc withLines path source files content =
            let doc' = PD.Pandoc PD.nullMeta blocks
                (doc, collected) = walkDoc source files doc'
                colLinks = [ (source, l) | CollectedPageLink l <- collected ]
-               linked = U.nodup [ f | CollectedFile f <- collected ]
+               linked = U.nubSort [ f | CollectedFile f <- collected ]
            in Right (doc, colLinks, linked)
 
 -- | Blocks of a markdown content, with the source ranges given by the type
@@ -126,7 +121,7 @@ withLine l b
         | otherwise -> set (i, cs, (lineKey, line) : kvs)
       Nothing -> PD.Div ("", [], [(lineKey, line)]) [b]
   where
-    line = T.pack $ show $ case b of
+    line = tshow $ case b of
       PD.Table {} -> l - 1
       _           -> l
 
@@ -171,14 +166,14 @@ topLevelLines = map top . PB.toList
 -- | Document of a loaded page, parsed again from its content to be
 -- displayed, given the files of the sources (see 'sourceFiles'). The header
 -- is not read again: the page keeps what it gave.
-pageDoc :: M.Map (T.Text, T.Text) FP.FilePath -> Page -> Either String PD.Pandoc
+pageDoc :: M.Map FileKey FP.FilePath -> Page -> Either String PD.Pandoc
 pageDoc files p =
   let source = fst $ pageUID p
   in (\(doc, _, _) -> doc) <$> loadDoc True (pageAbsoluteFSPath p) source
                                        (\u -> M.lookup (source, u) files) (pageBody p)
 
 -- | Document of the content of a new page of this source (see 'pageDoc')
-newPageDoc :: M.Map (T.Text, T.Text) FP.FilePath -> T.Text -> T.Text -> Either String PD.Pandoc
+newPageDoc :: M.Map FileKey FP.FilePath -> SourceName -> T.Text -> Either String PD.Pandoc
 newPageDoc files source content =
   (\(doc, _, _) -> doc) <$> loadDoc True "new page" source (\u -> M.lookup (source, u) files) content
 
@@ -201,8 +196,7 @@ checkPageText :: FP.FilePath -> PagesDB -> FP.FilePath -> T.Text -> Either Strin
 checkPageText contentDir' db fullPath c = do
   let source = fst $ pagePath contentDir' fullPath
       scM = L.find ((== source) . scSourceName) (sourcesConfig db)
-  _ <- loadPage fullPath c source (sourceMeta scM (defaultMeta db)) (customMetaConfig db)
-  return ()
+  void $ loadPage fullPath c source (sourceMeta scM (defaultMeta db)) (customMetaConfig db)
 
 
 -- | Source of a page file, and its path in the folder of the source, without
@@ -212,8 +206,6 @@ pagePath contentDir' fullPath =
   let splitPath = FP.splitDirectories $ FP.makeRelative contentDir' fullPath
   in ( T.pack $ concat $ take 1 splitPath
      , FP.dropExtension $ FP.joinPath $ drop 1 $ splitPath )
-
-
 
 
 -- | Class of the links to other pages, set by 'walkDoc'
@@ -242,7 +234,7 @@ data LinkType = PageLink T.Text
 -- broken, without target, with the class of broken links. A link to an
 -- image opens in the viewer of the theme, a link to another file in a new
 -- tab.
-walkDoc :: T.Text -> (T.Text -> Maybe FP.FilePath) -> PD.Pandoc ->
+walkDoc :: SourceName -> (T.Text -> Maybe FP.FilePath) -> PD.Pandoc ->
            (PD.Pandoc, [CollectedFromDoc])
 walkDoc source files doc =
   (PW.walk fixInlines doc, PW.query collect doc)
@@ -314,9 +306,6 @@ walkDoc source files doc =
       newTab :: PD.Attr -> PD.Attr
       newTab (idAttr, classAttr, kvs) = (idAttr, classAttr, ("target", "_blank"):kvs)
 
-      -- setId :: T.Text -> PD.Attr -> PD.Attr
-      -- setId i (_, classAttr, kvs) = (i, classAttr, kvs)
-
 
 -- | Uid of the page targeted by a "page:" link (or of the file targeted by a
 -- "file:" link), and the fragment of the link ("#anchor"), if any. The uid
@@ -324,7 +313,6 @@ walkDoc source files doc =
 uidTarget :: T.Text -> (T.Text, T.Text)
 uidTarget l = let (u, fragment) = T.breakOn "#" l
               in (T.strip $ Url.urlDecodeText u, fragment)
-
 
 
 -- | A loaded page, the header of its file, and what this header has that
@@ -337,7 +325,7 @@ data Loaded = Loaded { loadedPage :: !Page
                      , loadedInvalidValues :: ![(T.Text, T.Text)]
                      }
 
-loadPageIO :: FP.FilePath -> T.Text -> MetaData -> [CustomMetaConfig] -> Maybe SourceConfig ->
+loadPageIO :: FP.FilePath -> SourceName -> MetaData -> [CustomMetaConfig] -> Maybe SourceConfig ->
               IO (Either String Loaded)
 loadPageIO fullPath source md cmc scM = do
   -- file may have been removed since directory listing. The time is read
@@ -350,9 +338,7 @@ loadPageIO fullPath source md cmc scM = do
     Left (e :: IOException) -> Left $ "unable to read file : " ++ ioeGetErrorString e
     Right (bytes, mt) -> case TE.decodeUtf8' bytes of
      Left e -> Left $ "not a valid UTF-8 file : " ++ show e
-     Right c -> case pageFromText fullPath mt c source md cmc scM of
-      Left e -> Left $ "unable to load the page : " ++ e
-      Right l -> Right l
+     Right c -> first ("unable to load the page : " ++) $ pageFromText fullPath mt c source md cmc scM
 
 -- | The page of a text (header and content) at this path of a source, with
 -- this modification time, over the defaults of the config and of the
@@ -360,7 +346,7 @@ loadPageIO fullPath source md cmc scM = do
 -- before it is written too (see 'Kiwi.Write.createPage'). Evaluated to its
 -- result (Left or Right), the page and the issues of its header are
 -- evaluated.
-pageFromText :: FP.FilePath -> Time.UTCTime -> T.Text -> T.Text -> MetaData -> [CustomMetaConfig] ->
+pageFromText :: FP.FilePath -> Time.UTCTime -> T.Text -> SourceName -> MetaData -> [CustomMetaConfig] ->
                 Maybe SourceConfig -> Either String Loaded
 pageFromText fullPath mt c source md cmc scM = case loadPage fullPath c source (sourceMeta scM md) cmc of
       Left e -> Left e

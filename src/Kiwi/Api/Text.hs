@@ -28,13 +28,14 @@ import           Text.Read (readMaybe)
 
 import           Kiwi.HtmlWriter (lineKey)
 import qualified Kiwi.Tags as Tags
+import qualified Kiwi.Url as Url
 import           Kiwi.Types
-import           Kiwi.Utils (inlinesText, showCustomValue)
+import           Kiwi.Utils (inlinesText, showCustomValue, tshow, countText)
 
 
 -- | A page in the answers: SOURCE/UID
 pageRef :: Page -> T.Text
-pageRef p = let (s, u) = pageUID p in s <> "/" <> u
+pageRef = Url.pageRefText . pageUID
 
 -- | A tag as written in the headers: "a > b"
 tagText :: TagId -> T.Text
@@ -42,7 +43,7 @@ tagText = Tags.prettyTag
 
 -- | Day of a time: YYYY-MM-DD
 dayText :: Time.UTCTime -> T.Text
-dayText = T.pack . show . Time.utctDay
+dayText = tshow . Time.utctDay
 
 -- | Path of the file of a page from the top of its source
 sourcePath :: FP.FilePath -> Page -> T.Text
@@ -52,7 +53,7 @@ sourcePath contentDir' p =
 -- | The size of a content, value of the field content_size: "chars=N
 -- lines=M", its characters and lines
 sizeText :: Int -> Int -> T.Text
-sizeText chars nLines = T.concat [ "chars=", T.pack (show chars), " lines=", T.pack (show nLines) ]
+sizeText chars nLines = T.concat [ "chars=", tshow chars, " lines=", tshow nLines ]
 
 -- | The fields of a page that the lists can show, besides its custom
 -- fields (see 'pagesText')
@@ -74,10 +75,9 @@ pagesText linkField fields total pages = T.unlines $ header : concatMap pageLine
   where
     shown = length pages
     header | total == shown = count total
-           | otherwise = T.concat [ count total, ", ", T.pack (show shown)
+           | otherwise = T.concat [ count total, ", ", tshow shown
                                   , " shown (limit): narrow with tags, fields or since, or raise limit" ]
-    count n = T.concat [T.pack (show n), if n == 1 then " page" else " pages"
-                       , ", the most recently modified first"]
+    count n = countText n "page" <> ", the most recently modified first"
     pageLines p = pageRef p : [ T.concat ["  ", f, ": ", v] | f <- fields, Just v <- [field p f] ]
                   ++ [ "" | not (null fields) ]
     field p f = case f of
@@ -99,19 +99,19 @@ pagesText linkField fields total pages = T.unlines $ header : concatMap pageLine
 -- folders (for the admins), and their custom fields (with their type and
 -- description) with their values, each with its number of pages; the tags,
 -- langs and folders only when given
-facetsText :: T.Text -> Int -> Maybe [(TagId, Int)] -> Maybe [(T.Text, Int)] ->
+facetsText :: SourceName -> Int -> Maybe [(TagId, Int)] -> Maybe [(T.Text, Int)] ->
               Maybe [(T.Text, Int)] -> [(T.Text, T.Text, [(T.Text, Int)])] -> T.Text
 facetsText source total tagsM langsM foldersM customs = T.unlines $
-  [ T.concat ["source ", source, ": ", T.pack (show total), if total == 1 then " page" else " pages"] ]
+  [ T.concat ["source ", source, ": ", countText total "page"] ]
   ++ (case tagsM of
         Nothing -> []
         Just [] -> ["tags (pages):", "  (none)"]
-        Just tags -> "tags (pages):" : [ T.concat ["  ", tagText t, " (", T.pack (show n), ")"] | (t, n) <- tags ])
+        Just tags -> "tags (pages):" : [ T.concat ["  ", tagText t, " (", tshow n, ")"] | (t, n) <- tags ])
   ++ [ "lang: " <> counts langs | Just langs <- [langsM] ]
   ++ [ "folder (pages): " <> counts folders | Just folders <- [foldersM] ]
   ++ [ T.concat [name, " (", typ, "): ", counts values] | (name, typ, values) <- customs ]
   where
-    counts vs = T.intercalate ", " [ T.concat [v, " (", T.pack (show n), ")"] | (v, n) <- vs ]
+    counts vs = T.intercalate ", " [ T.concat [v, " (", tshow n, ")"] | (v, n) <- vs ]
 
 
 -- | A section of a page: its heading (level and text) and its lines in the
@@ -143,16 +143,6 @@ sections (PD.Pandoc _ blocks) total =
         Just (lvl, inlinesText ils, line)
       _ -> Nothing
 
--- Unused since the links are fields of the lists (show=links, backlinks)
--- -- | Links of pages of a source: (uid of the page, uid of the page it links,
--- -- whether this one exists for the user), one by line, "(missing)" after a
--- -- link to a page that does not exist or that the user can not read
--- linksText :: T.Text -> [(T.Text, T.Text, Bool)] -> T.Text
--- linksText source links = T.unlines $
---   T.concat [ "source ", source, ": ", T.pack (show $ length links)
---            , if length links == 1 then " link" else " links" ]
---   : [ T.concat [from, " -> ", to, if exists then "" else " (missing)"] | (from, to, exists) <- links ]
-
 -- | Outline of a page: its reference and title, tags, summary, path (for
 -- admins), characters and lines of its content, the pages linking it, then its
 -- sections, with their lines
@@ -168,7 +158,7 @@ outlineText pathsM p backlinks secs = T.unlines $
   ++ [ "backlinks: " <> if null backlinks then "(none)"
                         else T.intercalate "; " [ pageRef b <> " " <> pageTitle b | b <- backlinks ]
      , if null secs then "sections: (none)" else "sections (lines):" ]
-  ++ [ T.concat [ "  ", T.pack (show $ sectionFrom s), "-", T.pack (show $ sectionTo s), "  "
+  ++ [ T.concat [ "  ", tshow (sectionFrom s), "-", tshow (sectionTo s), "  "
                 , T.replicate (sectionLevel s) "#", " ", sectionTitle s ]
      | s <- secs ]
 
@@ -176,7 +166,7 @@ outlineText pathsM p backlinks secs = T.unlines $
 -- a tab (as "cat -n")
 numberedLines :: Int -> [T.Text] -> T.Text
 numberedLines from ls = T.unlines
-  [ T.justifyRight 6 ' ' (T.pack $ show n) <> "\t" <> l | (n, l) <- zip [from ..] ls ]
+  [ T.justifyRight 6 ' ' (tshow n) <> "\t" <> l | (n, l) <- zip [from ..] ls ]
 
 -- | The lines of a text from one line to another one (from 1, included),
 -- with the first one; the range is bounded by the text

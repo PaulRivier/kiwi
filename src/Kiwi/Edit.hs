@@ -40,10 +40,11 @@ import           Data.Char (isAlphaNum, isControl, isSpace)
 import           Data.Bifunctor (first)
 import qualified Crypto.Hash as H
 import qualified Data.ByteString as BS
+import           Data.Containers.ListUtils (nubOrd)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import           Data.Maybe (fromMaybe)
+import           Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified System.Directory as D
@@ -54,14 +55,14 @@ import qualified System.Posix.Files as PF
 import           Kiwi.Meta
 import           Kiwi.Pandoc (checkPageText)
 import           Kiwi.Types
-import           Kiwi.Utils (splitOnFirst)
+import           Kiwi.Utils (splitOnFirst, tshow)
 
 
 -- | Hash of the content of a file (the first 16 hexadecimal digits of its
 -- SHA-256: short for the agents, enough to detect that it
 -- changed between its edition and its save)
 fileHash :: BS.ByteString -> T.Text
-fileHash bytes = T.take 16 $ T.pack $ show (H.hash bytes :: H.Digest H.SHA256)
+fileHash bytes = T.take 16 $ tshow (H.hash bytes :: H.Digest H.SHA256)
 
 -- | Hash of a text (see 'fileHash'): the version of the body or of the
 -- header of a page, for the API
@@ -198,7 +199,7 @@ applyEdits edits text0 = go (1 :: Int) edits text0 []
             in go (n + 1) rest t' ((start, end) : map shift ranges)
           found ->
             let lineOf (b, _) = show (T.count "\n" b + 1)
-                shown = L.nub (map lineOf found)
+                shown = nubOrd (map lineOf found)
                 more = length shown - maxLines
             in Left $ concat
                  [ "edit ", show n, ": the old text is in the page ", show (length found)
@@ -384,10 +385,5 @@ validPagePath :: FP.FilePath -> Bool
 validPagePath p =
   let parts = FP.splitDirectories p
   in not (null parts) && FP.isRelative p &&
-     all (\s -> s `notElem` [".", ".."] && not (null s) && head' s `notElem` ['.', '_', '/']) parts &&
-     maybe False isAlphaNum (headMaybe (last parts))
-  where
-    head' s = maybe ' ' id (headMaybe s)
-    headMaybe s = case s of
-      c : _ -> Just c
-      []    -> Nothing
+     all (maybe False (`notElem` ['.', '_', '/']) . listToMaybe) parts &&
+     maybe False isAlphaNum (listToMaybe (last parts))

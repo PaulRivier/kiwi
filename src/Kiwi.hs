@@ -10,7 +10,6 @@ import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import           Data.Maybe (isJust)
 import qualified Data.Text as T
--- import qualified Data.Text.Encoding as TE  -- for warnLongGuide
 import qualified Data.Text.IO as TIO
 import           Data.Version (showVersion)
 import qualified System.Directory as D
@@ -27,13 +26,11 @@ import           GHC.IO.Encoding (setLocaleEncoding, setFileSystemEncoding)
 
 import Paths_kiwi (version)
 
--- import qualified Kiwi.Api as Api  -- for warnLongGuide
 import qualified Kiwi.Auth as Auth
 import Kiwi.CLI as CLI
 import Kiwi.ConfigFile as Conf
 import qualified Kiwi.DefaultPages as DP
 import qualified Kiwi.Log as L
--- import qualified Kiwi.Mcp as Mcp  -- for warnLongGuide
 import Kiwi.Server (kiwiServer)
 import qualified Kiwi.Utils as U
 import Kiwi.Types
@@ -68,7 +65,7 @@ runServers logLevel cfps = do
   confsM <- mapM (loadServerConfig logLevel) cfps
   confs <- maybe exitFailure return $ sequence confsM
   let ports = map (Conf.port . snd) confs
-      dupPorts = U.nodup $ ports L.\\ U.nodup ports
+      dupPorts = U.nubSort $ ports L.\\ U.nubSort ports
   unless (null dupPorts) $ do
     L.mkLogger logLevel "?" L.Error $ T.pack $
       "several kiwis use the same port: " ++ L.intercalate ", " (map show dupPorts)
@@ -83,7 +80,7 @@ runServers logLevel cfps = do
   mainThread <- myThreadId
   _ <- Sig.installHandler Sig.sigTERM (Sig.Catch $ throwTo mainThread ExitSuccess) Nothing
   pid <- getProcessID
-  let pidFiles = U.nodup $ map (pidFilePath . fst) confs
+  let pidFiles = U.nubSort $ map (pidFilePath . fst) confs
   bracket_ (forM_ pidFiles $ \p -> writeFile p (show pid ++ "\n"))
            (forM_ pidFiles $ \p -> try (D.removeFile p) :: IO (Either IOException ()))
            (mapConcurrently_ (\(cfp, conf) -> kiwiServer cfp conf logLevel onReload) confs)
@@ -162,38 +159,17 @@ loadServerConfig logLevel cfp = do
     logError = L.mkLogger logLevel "?" L.Error . T.pack
 
 
--- The guide is no longer given as MCP instructions (2026-11-22): no limit.
--- -- | A warning when the guide for the agents (the documentation of the API
--- -- and the guide of the user, see 'Api.guideText') is longer than the
--- -- instructions that the MCP clients get (see 'Mcp.instructionsText')
--- warnLongGuide :: (T.Text -> IO ()) -> Maybe FP.FilePath -> IO ()
--- warnLongGuide warn fileM = do
---   userGuide <- case fileM of
---     Nothing -> return Nothing
---     Just p -> either (\e -> const Nothing (e :: IOException)) (Just . TE.decodeUtf8Lenient)
---                 <$> try (BS.readFile p)
---   let n = T.length $ Api.guideText (TE.decodeUtf8Lenient DP.agentApiDocPage) userGuide
---   when (n > Mcp.instructionsLimit) $ warn $ T.pack $ concat
---     [ "the guide for the agents has ", show n, " characters, more than the "
---     , show Mcp.instructionsLimit, " given to the MCP clients: they get it cut (the tool guide "
---     , "gives it whole)", maybe "" (\p -> "; shorten the agent guide file " ++ p) fileM ]
-
-
 initKiwiDir :: FP.FilePath -> IO ()
 initKiwiDir d = do
   exists <- D.doesDirectoryExist d
-  case exists of
-    False -> exitError "Directory does not exist, check your path"
-    True -> do
-      clean  <-  filter (not . U.isDotFile) <$> D.listDirectory d
-      case null clean of
-        False -> do
-          BS.writeFile (FP.combine d "kiwi.ini.default") Conf.defaultConfigFileContent
-          exitError $ L.intercalate "\n"
-            ["Directory must be empty for initialisation",
-             "In case you want to update your kiwi.ini file, ",
-             "kiwi copied current kiwi.ini file format to kiwi.ini.default"]
-        True -> createKiwi d
+  unless exists $ exitError "Directory does not exist, check your path"
+  clean <- filter (not . U.isDotFile) <$> D.listDirectory d
+  if null clean then createKiwi d else do
+    BS.writeFile (FP.combine d "kiwi.ini.default") Conf.defaultConfigFileContent
+    exitError $ L.intercalate "\n"
+      ["Directory must be empty for initialisation",
+       "In case you want to update your kiwi.ini file, ",
+       "kiwi copied current kiwi.ini file format to kiwi.ini.default"]
   where
     createKiwi r = do
       forM_ (dirs r) D.createDirectory

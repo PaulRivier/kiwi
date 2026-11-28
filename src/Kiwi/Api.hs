@@ -10,7 +10,6 @@ module Kiwi.Api
   , apiPageBody
   , apiPageMeta
   , apiGuide
-  -- , guideText  -- used by the start warning of the long guides, commented out
   , apiSearch
   , apiPutPageBody
   , apiPutPageMeta
@@ -22,10 +21,13 @@ module Kiwi.Api
 
 import           Control.Exception (IOException, try)
 import           Control.Monad (unless)
+import           Control.Monad.IO.Class (liftIO)
 import           Control.Monad.Reader (local)
 import           Data.IORef (readIORef)
-import           Data.List (nub, sortOn)
-import           Data.Maybe (fromMaybe, isNothing)
+import           Data.Containers.ListUtils (nubOrd)
+import           Data.List (sortOn)
+import           Data.Foldable (toList)
+import           Data.Maybe (fromMaybe, isJust, isNothing)
 import qualified Data.Map.Strict as M
 import           Data.Ord (Down (..))
 import qualified Data.Set as S
@@ -64,7 +66,7 @@ import           Kiwi.Types (ActM)
 import qualified Kiwi.Types as K
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (asksK, getDB)
+import           Kiwi.Utils (asksK, getDB, tshow)
 import qualified Kiwi.Utils as U
 import qualified Kiwi.Write as Write
 import qualified Utils.DocIndex.Restricted as RDI
@@ -87,12 +89,12 @@ withToken run = do
     Nothing -> unauthorized "an API token is required (Authorization: Bearer TOKEN)"
     Just token -> do
       kd <- asksK K.kiwiDir
-      tokens <- liftIO' $ Auth.loadTokens (Auth.tokensFile kd)
-      accounts' <- liftIO' . readIORef =<< asksK K.accounts
+      tokens <- liftIO $ Auth.loadTokens (Auth.tokensFile kd)
+      accounts' <- liftIO . readIORef =<< asksK K.accounts
       case Auth.tokenLogin accounts' tokens token of
         Nothing -> do
           logger' <- asksK K.logger
-          liftIO' $ logger' L.Warn "API request refused: unknown or revoked token"
+          liftIO $ logger' L.Warn "API request refused: unknown or revoked token"
           unauthorized "unknown or revoked API token"
         Just l -> local (\ss -> ss { K.requestState = (K.requestState ss) { K.login = Just l } }) $
                     withContext $ do
@@ -104,7 +106,6 @@ withToken run = do
       status Net.status401
       setHeader "WWW-Authenticate" "Bearer"
       Scotty.text msg
-    liftIO' = Scotty.liftIO
 
 -- | Text answer
 answer :: T.Text -> ActM ()
@@ -154,11 +155,11 @@ apiPages = withSelection ["limit", "show"] $ \db pages ->
 extraField :: K.PagesDB -> (K.Page -> [K.Page]) -> K.Page -> T.Text -> Maybe T.Text
 extraField db related p f =
       let idx = K.pagesIndex db
-          exists uid = maybe False (const True) $ RDI.findDoc idx uid
+          exists uid = isJust $ RDI.findDoc idx uid
           list vs = if null vs then Nothing else Just (T.intercalate ", " vs)
       in case f of
            "links" -> list [ snd l <> if exists l then "" else " (missing)"
-                           | l <- U.nodup (K.pageLinks p) ]
+                           | l <- U.nubSort (K.pageLinks p) ]
            "backlinks" -> list $ sortOn textOrder
                             [ snd (K.pageUID b) | b <- RDI.query idx (U.qOnly K.FieldLink (K.pageUID p)) ]
            "keywords" -> keywordsText p
@@ -170,7 +171,7 @@ extraField db related p f =
 withShow :: [T.Text] -> ([T.Text] -> ActM ()) -> ActM ()
 withShow known run = do
   params <- queryParams
-  let shown = nub [ f | ("show", v) <- params, f <- map T.strip (T.splitOn "," v), not (T.null f) ]
+  let shown = nubOrd [ f | ("show", v) <- params, f <- map T.strip (T.splitOn "," v), not (T.null f) ]
   case filter (`notElem` known) shown of
     f : _ -> failWith Net.status400 $ T.concat [ "unknown field for show: ", f, "; known: "
                                                 , T.intercalate ", " known ]
@@ -192,7 +193,7 @@ withSelection others run = do
                          , k `notElem` ("since" : "page" : others) ]
       pageParams = [ v | ("page", v) <- params ]
   sinceM <- queryParamMaybe "since"
-  case (Browse.decodeReq (K.customMetaConfig db) filters, traverse readDay sinceM, traverse pageRef pageParams) of
+  case (Browse.decodeReq (K.customMetaConfig db) filters, traverse readDay sinceM, traverse Url.parsePageRef pageParams) of
     (Left err, _, _) -> failWith Net.status400 err
     (_, Nothing, _) -> failWith Net.status400 "invalid since, expected YYYY-MM-DD"
     (_, _, Nothing) -> failWith Net.status400 "invalid page, expected SOURCE/UID"
@@ -209,9 +210,6 @@ withSelection others run = do
   where
     readDay :: T.Text -> Maybe Time.Day
     readDay = Time.parseTimeM False Time.defaultTimeLocale "%Y-%-m-%-d" . T.unpack
-    pageRef v = case T.breakOnEnd "/" v of
-      (s, u) | T.length s > 1 && not (T.null u) -> Just (T.dropEnd 1 s, u)
-      _ -> Nothing
 
 -- | GET /api/facets: for each source of the pages selected by the
 -- parameters of /api/pages (see 'withSelection'; all the pages that the user
@@ -222,35 +220,35 @@ withSelection others run = do
 -- /browse
 apiFacets :: ActM ()
 apiFacets = withSelection ["show"] $ \db pages -> do
- admin <- Auth.isAdmin
- cd <- asksK K.contentDir
- withShow (["tags", "lang"] ++ [ "folder" | admin ] ++ map K.cmcName (K.customMetaConfig db)) $ \shown -> do
-  let wants f = null shown || f `elem` shown
-      idx = RDI.narrowOnSet (K.pagesIndex db) (S.fromList $ map K.pageUID pages)
-      sources = [ s | K.KeyText s <- RDI.getFieldKeys idx K.FieldSource ]
-      facets s =
-        let sub = RDI.narrow idx (U.qOnly K.FieldSource s)
-            count f k = S.size $ RDI.lookupIndex sub f k
-            tags = sortOn (map (\seg -> (textOrder seg, seg)) . Tags.tagToSegments . fst)
-                     [ (t, count K.FieldTag k) | k@(K.KeyText t) <- RDI.getFieldKeys sub K.FieldTag ]
-            langs = [ (Browse.showKeyLabel k, count K.FieldLang k)
-                    | k <- RDI.getFieldKeys sub K.FieldLang ]
-            folders = AT.folderCounts
-                        [ FP.makeRelative (cd FP.</> T.unpack s) (K.pageAbsoluteFSPath p)
-                        | p <- RDI.documentsList sub ]
-            customs = [ (K.cmcName c, typeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
-                         [ (Browse.showKeyLabel k, count f k)
-                         | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ])
-                      | c <- sortOn (textOrder . K.cmcName) (K.customMetaConfig db)
-                      , wants (K.cmcName c)
-                      , let f = K.FieldCustom (K.cmcName c)
-                      , not (null $ RDI.getFieldKeys sub f) ]
-        in AT.facetsText s (RDI.cardinal sub) (if wants "tags" then Just tags else Nothing)
-                         (if wants "lang" then Just langs else Nothing)
-                         (if admin && wants "folder" then Just folders else Nothing) customs
-  if null pages
-    then answer "no page\n"
-    else answer $ T.intercalate "\n" $ map facets $ sortOn textOrder sources
+  admin <- Auth.isAdmin
+  cd <- asksK K.contentDir
+  withShow (["tags", "lang"] ++ [ "folder" | admin ] ++ map K.cmcName (K.customMetaConfig db)) $ \shown -> do
+    let wants f = null shown || f `elem` shown
+        idx = RDI.narrowOnSet (K.pagesIndex db) (S.fromList $ map K.pageUID pages)
+        sources = [ s | K.KeyText s <- RDI.getFieldKeys idx K.FieldSource ]
+        facets s =
+          let sub = RDI.narrow idx (U.qOnly K.FieldSource s)
+              count f k = S.size $ RDI.lookupIndex sub f k
+              tags = sortOn (map (\seg -> (textOrder seg, seg)) . Tags.tagToSegments . fst)
+                       [ (t, count K.FieldTag k) | k@(K.KeyText t) <- RDI.getFieldKeys sub K.FieldTag ]
+              langs = [ (Browse.showKeyLabel k, count K.FieldLang k)
+                      | k <- RDI.getFieldKeys sub K.FieldLang ]
+              folders = AT.folderCounts
+                          [ FP.makeRelative (cd FP.</> T.unpack s) (K.pageAbsoluteFSPath p)
+                          | p <- RDI.documentsList sub ]
+              customs = [ (K.cmcName c, typeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
+                           [ (Browse.showKeyLabel k, count f k)
+                           | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ])
+                        | c <- sortOn (textOrder . K.cmcName) (K.customMetaConfig db)
+                        , wants (K.cmcName c)
+                        , let f = K.FieldCustom (K.cmcName c)
+                        , not (null $ RDI.getFieldKeys sub f) ]
+          in AT.facetsText s (RDI.cardinal sub) (if wants "tags" then Just tags else Nothing)
+                           (if wants "lang" then Just langs else Nothing)
+                           (if admin && wants "folder" then Just folders else Nothing) customs
+    if null pages
+      then answer "no page\n"
+      else answer $ T.intercalate "\n" $ map facets $ sortOn textOrder sources
   where
     typeName t = case t of
       K.CmtText -> "text"
@@ -258,33 +256,17 @@ apiFacets = withSelection ["show"] $ \db pages -> do
       K.CmtDate -> "date"
       K.CmtBool -> "bool"
 
--- Replaced by the fields links and backlinks of /api/pages
--- -- | GET /api/links: the links between pages, for the pages selected by the
--- -- parameters of /api/pages (see 'withSelection'): by source, one link by
--- -- line, from the uid of the page to the uid of the page it links (see
--- -- 'AT.linksText')
--- apiLinks :: ActM ()
--- apiLinks = withSelection [] $ \db pages -> do
---   let bySource = M.fromListWith (++) [ (fst (K.pageUID p), [p]) | p <- pages ]
---       exists uid = maybe False (const True) $ RDI.findDoc (K.pagesIndex db) uid
---   if null pages
---     then answer "no page\n"
---     else answer $ T.intercalate "\n"
---            [ AT.linksText s [ (snd (K.pageUID p), snd l, exists l)
---                             | p <- sortOn (snd . K.pageUID) ps, l <- U.nodup (K.pageLinks p) ]
---            | (s, ps) <- sortOn (textOrder . fst) (M.toList bySource) ]
-
 -- | The page of the request, readable by the user, archived or not, as its
 -- file is now (see 'findFreshPage'), with the right of the user; 404
 -- otherwise
-withApiPage :: T.Text -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) -> ActM ()
+withApiPage :: K.SourceName -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) -> ActM ()
 withApiPage source uid run = do
   pM <- findFreshPage (source, uid)
   db <- getDB
   loginM <- asksK (K.login . K.requestState)
   case pM of
     Just p | Just level <- Auth.pageAccessLevel db loginM p -> run p level
-    _ -> failWith Net.status404 $ "no page " <> source <> "/" <> uid
+    _ -> failWith Net.status404 $ "no page " <> Url.pageRefText (source, uid)
 
 -- | GET /api/page-body/SOURCE/UID: the body of the page (its content, after
 -- its header), in markdown, with its hash as ETag (see 'Edit.textHash').
@@ -296,7 +278,7 @@ withApiPage source uid run = do
 -- than 'maxWholePage' characters is not given whole without part: its
 -- outline instead, after a line that gives its size and says how to read
 -- it.
-apiPageBody :: T.Text -> T.Text -> ActM ()
+apiPageBody :: K.SourceName -> T.Text -> ActM ()
 apiPageBody source uid = withApiPage source uid $ \p _ -> do
   partM <- queryParamMaybe "part"
   numberedM <- queryParamMaybe "numbered"
@@ -326,13 +308,13 @@ apiPageBody source uid = withApiPage source uid $ \p _ -> do
             linesHeader 1 bodyLines
             -- as written, to be sent back whole
             answer body
-  setHeader "ETag" $ TL.fromStrict $ "\"" <> Edit.textHash body <> "\""
+  setHeader "ETag" $ TL.fromStrict $ U.quoteETag (Edit.textHash body)
   case partM :: Maybe T.Text of
     Nothing
       | T.length body > maxWholePage -> outline $ T.concat
-          [ "this page has ", T.pack (show $ T.length body), " characters, more than "
-          , T.pack (show maxWholePage), ": its outline below. Read a section (part section), "
-          , "lines (part lines, from 1 to ", T.pack (show total), "), or the whole page (part whole).\n" ]
+          [ "this page has ", tshow (T.length body), " characters, more than "
+          , tshow maxWholePage, ": its outline below. Read a section (part section), "
+          , "lines (part lines, from 1 to ", tshow total, "), or the whole page (part whole).\n" ]
       | otherwise -> whole
     Just "whole" -> whole
     Just "outline" -> outline ""
@@ -373,32 +355,16 @@ pageSections p = do
 -- the write right), with the hash of the header of the file as ETag (see
 -- 'Edit.textHash'). Only the header of the file: the defaults of the config
 -- and of the source are not in it.
-apiPageMeta :: T.Text -> T.Text -> ActM ()
+apiPageMeta :: K.SourceName -> T.Text -> ActM ()
 apiPageMeta source uid = withApiPage source uid $ \p level -> do
   db <- getDB
-  fileE <- Scotty.liftIO $ Write.readPageFile (K.pageAbsoluteFSPath p)
+  fileE <- liftIO $ Write.readPageFile (K.pageAbsoluteFSPath p)
   case fileE >>= \(_, t) -> (,) (fst $ Edit.splitFile t) <$>
                             Edit.editorMeta (K.customMetaConfig db) level t of
     Left e -> failWith Net.status500 $ T.pack e
     Right (rawHeader, shown) -> do
-      setHeader "ETag" $ TL.fromStrict $ "\"" <> Edit.textHash rawHeader <> "\""
+      setHeader "ETag" $ TL.fromStrict $ U.quoteETag (Edit.textHash rawHeader)
       answer shown
-
--- Replaced by the facet folder of /api/facets, for the admins
--- -- | GET /api/folders/SOURCE, for the admins: the folders of the source that
--- -- have pages, archives included (see 'AT.foldersText')
--- apiFolders :: T.Text -> ActM ()
--- apiFolders source = do
---   admin <- Auth.isAdmin
---   if not admin then failWith Net.status403 "the folders are only listed for the admins"
---   else do
---     db <- getDB
---     cd <- asksK K.contentDir
---     let top = cd FP.</> T.unpack source
---         pages = RDI.documentsList $ RDI.narrow (K.pagesIndex db) (U.qOnly K.FieldSource source)
---     if null pages then failWith Net.status404 $ "no page in source " <> source
---     else answer $ AT.foldersText source
---                     [ FP.makeRelative top (K.pageAbsoluteFSPath p) | p <- pages ]
 
 -- | GET /api/guide: the documentation for the agents, by "topic":
 --
@@ -421,7 +387,7 @@ apiGuide = do
     wiki = do
       guideM <- asksK K.agentGuide
       logger' <- asksK K.logger
-      userGuide <- Scotty.liftIO $ case guideM of
+      userGuide <- liftIO $ case guideM of
         Nothing -> return Nothing
         Just p -> try (BS.readFile p) >>= \r -> case r of
           Right bytes -> return $ Just (TE.decodeUtf8Lenient bytes)
@@ -472,7 +438,7 @@ apiSearch = withSelection ["q", "limit", "show"] $ \db selected -> withShow ["ke
                            , S.member uid inSelection ]
           -- the words of the query whose terms no page selected contains
           foundTerms = S.fromList (concat [ found | (_, _, found) <- candidates ])
-          missing = [ w | w <- nub (map snd terms)
+          missing = [ w | w <- nubOrd (map snd terms)
                         , not (any (`S.member` foundTerms) [ t | (t, w') <- terms, w' == w ]) ]
           hits = sortOn (\h -> (Down (length $ AS.hitTerms h), Down (AS.hitScore h)))
                  [ AS.Hit p score found (termFields p found)
@@ -503,7 +469,7 @@ withBodyText run = do
   case TE.decodeUtf8' (BL.toStrict b) of
     Left _ -> failWith Net.status400 "the body is not valid UTF-8"
     Right t | T.length t > maxTextLength -> failWith Net.status413 "the text is too long"
-            | otherwise -> run (T.replace "\r\n" "\n" t)
+            | otherwise -> run (U.lfOnly t)
 
 -- | Largest text of a request, in characters
 maxTextLength :: Int
@@ -512,7 +478,7 @@ maxTextLength = 1000000
 -- | The page of the request, when the user can write it, with their right,
 -- as its file is now (see 'findFreshPage'); 404 when the user can not read
 -- it, 403 when they can not write it
-withWritablePage :: T.Text -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) -> ActM ()
+withWritablePage :: K.SourceName -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) -> ActM ()
 withWritablePage source uid run = do
   pM <- findFreshPage (source, uid)
   db <- getDB
@@ -520,15 +486,15 @@ withWritablePage source uid run = do
   case pM of
     Just p | Just level <- Auth.pageAccessLevel db loginM p ->
       if level >= K.AccessWrite then run p level
-      else failWith Net.status403 $ "the account can not write the page " <> source <> "/" <> uid
-    _ -> failWith Net.status404 $ "no page " <> source <> "/" <> uid
+      else failWith Net.status403 $ "the account can not write the page " <> Url.pageRefText (source, uid)
+    _ -> failWith Net.status404 $ "no page " <> Url.pageRefText (source, uid)
 
 -- | Answer of a write: the page, the hash of the part written (also as
 -- ETag), and more lines
 saved :: T.Text -> K.PageUID -> T.Text -> [T.Text] -> ActM ()
-saved what (s, u) hash more = do
-  setHeader "ETag" $ TL.fromStrict $ "\"" <> hash <> "\""
-  answer $ T.unlines $ [ T.concat [what, " ", s, "/", u], "hash: " <> hash ] ++ more
+saved what uid hash more = do
+  setHeader "ETag" $ TL.fromStrict $ U.quoteETag hash
+  answer $ T.unlines $ [ T.concat [what, " ", Url.pageRefText uid], "hash: " <> hash ] ++ more
 
 -- | Answer of a write that failed
 writeFailed :: Edit.SaveFailure -> ActM ()
@@ -548,7 +514,7 @@ userName = maybe "" K.loginUser <$> asksK (K.login . K.requestState)
 withIfMatch :: (T.Text -> ActM ()) -> ActM ()
 withIfMatch run = do
   ifMatch <- Scotty.header "If-Match"
-  case T.filter (/= '"') . TL.toStrict <$> ifMatch of
+  case U.unquoteETag . TL.toStrict <$> ifMatch of
     Nothing -> failWith Net.status428
       "If-Match is required, with the hash of the part of the page as read (its ETag)"
     Just hash -> run hash
@@ -561,7 +527,7 @@ writeChange p change done = do
   ss <- asksK id
   user <- userName
   messageM <- queryParamMaybe "message"
-  r <- Scotty.liftIO $ Write.updatePage ss user messageM p change
+  r <- liftIO $ Write.updatePage ss user messageM p change
   either writeFailed done r
 
 -- | PUT /api/page-meta/SOURCE/UID: replaces the header of a page by the
@@ -569,7 +535,7 @@ writeChange p change done = do
 -- file still has the hash of If-Match (412 otherwise, 428 without it). The
 -- keys that the user can not change keep their value (see 'Edit.metaChange'),
 -- and are listed in the answer. The body of the page is kept as written.
-apiPutPageMeta :: T.Text -> T.Text -> ActM ()
+apiPutPageMeta :: K.SourceName -> T.Text -> ActM ()
 apiPutPageMeta source uid = withWritablePage source uid $ \p level ->
   withBodyText $ \sent -> withIfMatch $ \hash ->
     writeChange p (Edit.metaChange level hash sent) $ \(text, ignored) ->
@@ -579,7 +545,7 @@ apiPutPageMeta source uid = withWritablePage source uid $ \p level ->
 -- | PUT /api/page-body/SOURCE/UID: replaces the body of a page by the body
 -- of the request, when the body of its file still has the hash of If-Match
 -- (412 otherwise, 428 without it). The header is kept as written.
-apiPutPageBody :: T.Text -> T.Text -> ActM ()
+apiPutPageBody :: K.SourceName -> T.Text -> ActM ()
 apiPutPageBody source uid = withWritablePage source uid $ \p _ ->
   withBodyText $ \sent -> withIfMatch $ \hash ->
     writeChange p (Edit.bodyText hash sent) $ \(text, ()) ->
@@ -597,7 +563,7 @@ apiPutPageBody source uid = withWritablePage source uid $ \p _ ->
 --   whose hash If-Match gives (412 when it changed, 428 without it); the
 --   answer gives, for each edit, its lines in the new body and in the body
 --   read, and the line before and the line after its new passage.
-apiPatchPageBody :: T.Text -> T.Text -> ActM ()
+apiPatchPageBody :: K.SourceName -> T.Text -> ActM ()
 apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
   b <- Scotty.body
   case A.decode b of
@@ -612,10 +578,10 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
               saved "saved" (source, uid) (Edit.textHash $ snd $ Edit.splitFile text) $
                 concat (zipWith3 (lineEditText new) [1 :: Int ..] edits results)
       | Just edits <- AesonT.parseMaybe editsParser o -> do
-          let edits' = [ (T.replace "\r\n" "\n" old, T.replace "\r\n" "\n" n) | (old, n) <- edits ]
+          let edits' = [ (U.lfOnly old, U.lfOnly n) | (old, n) <- edits ]
           writeChange p (Edit.editsChange edits') $ \(text, ranges) ->
             saved "saved" (source, uid) (Edit.textHash $ snd $ Edit.splitFile text)
-              [ "lines: " <> T.intercalate ", " (nub [ T.pack (show a ++ "-" ++ show z) | (a, z) <- ranges ])
+              [ "lines: " <> T.intercalate ", " (nubOrd [ tshow a <> "-" <> tshow z | (a, z) <- ranges ])
               | not (null ranges) ]
     _ -> failWith Net.status400 $ T.concat
       [ "expected a JSON body: {\"edits\": [{\"old\": \"exact text\", \"new\": \"text\"}]}, "
@@ -627,9 +593,10 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
       mapM (A.withObject "edit" $ \e -> (,) <$> e A..: "old" <*> e A..: "new") es
     -- the edits of lines, or why one of them can not be read
     lineEdits v = case v of
-      A.Array es -> mapM lineEdit (zip [1 :: Int ..] (foldr (:) [] es))
+      A.Array es -> mapM lineEdit (zip [1 :: Int ..] (toList es))
       _ -> Left "lines: expected a list of edits"
-    lineEdit (k, v) = let failWith' m = Left ("edit " ++ show k ++ ": " ++ m) in case v of
+    lineEdit (k, v) = let failWith' :: String -> Either String b
+                          failWith' m = Left ("edit " ++ show k ++ ": " ++ m) in case v of
       A.Object e ->
         let int key = case KM.lookup key e of
               Nothing -> Right Nothing
@@ -638,7 +605,7 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
               Just (A.String t) | Just i <- readMaybe (T.unpack t) -> Right (Just i)
               Just _ -> failWith' $ AK.toString key ++ " is not a line number"
             newText = case KM.lookup "new" e of
-              Just (A.String t) -> Just (T.replace "\r\n" "\n" t)
+              Just (A.String t) -> Just (U.lfOnly t)
               _ -> Nothing
         in do
           fromM <- int "from"
@@ -655,22 +622,22 @@ apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
     lineEditText new k e (Edit.LineResult (a, z) (a0, z0)) =
       let what = case e of
             Edit.InsertAfter _ _ -> T.concat [ "inserted lines ", range a z, " (after line "
-                                             , T.pack (show a0), " before)" ]
+                                             , tshow a0, " before)" ]
             Edit.MoveAfter {} -> T.concat [ "moved to lines ", range a z, " (", range a0 z0, " before)" ]
             Edit.ReplaceLines {}
               | z < a -> T.concat [ "deleted (", range a0 z0, " before)" ]
               | otherwise -> T.concat [ "lines ", range a z, " (", range a0 z0, " before)" ]
           around = [ (l, cut (new !! (l - 1))) | l <- [a - 1, z + 1], l >= 1, l <= length new ]
-      in T.concat ["edit ", T.pack (show k), ": ", what]
+      in T.concat ["edit ", tshow k, ": ", what]
          : [ T.stripEnd (AT.numberedLines l [t]) | (l, t) <- around ]
-    range a z = T.pack (show a ++ "-" ++ show z)
+    range a z = tshow a <> "-" <> tshow z
     cut t = if T.length t > 80 then T.take 79 t <> "…" else t
 
 -- | POST /api/pages/SOURCE: creates a page from a JSON body {"meta": "the
 -- lines of its header", "body": "its body"}, with a new uid, in a file named
 -- after its title, in the folder that kiwi chooses (see 'Write.createPage').
 -- 201 with the uid of the page and the hashes of its header and body.
-apiCreatePage :: T.Text -> ActM ()
+apiCreatePage :: K.SourceName -> ActM ()
 apiCreatePage source = do
   b <- Scotty.body
   case A.decode b >>= AesonT.parseMaybe pageParser of
@@ -678,25 +645,24 @@ apiCreatePage source = do
       "expected a JSON body: {\"meta\": \"title: ...\", \"body\": \"text of the page\"}"
     Just (meta, body)
       | T.length meta + T.length body > maxTextLength -> failWith Net.status413 "the text is too long"
-      | otherwise -> case Edit.metaText (T.replace "\r\n" "\n" meta) of
+      | otherwise -> case Edit.metaText (U.lfOnly meta) of
           Left e -> failWith Net.status400 (T.pack e)
           Right meta' -> do
             messageM <- queryParamMaybe "message"
             ss <- asksK id
             loginM <- asksK (K.login . K.requestState)
             admin <- Auth.isAdmin
-            let body' = T.replace "\r\n" "\n" body
-            r <- Scotty.liftIO $ Write.createPage ss loginM messageM source Write.KiwiPlaced
+            let body' = U.lfOnly body
+            r <- liftIO $ Write.createPage ss loginM messageM source Write.KiwiPlaced
                                    (Edit.joinFile meta' body')
             case r of
               Left f -> writeFailed f
               Right (uid, path) -> do
-                fileE <- Scotty.liftIO $ Write.readPageFile (contentPath ss uid path)
+                fileE <- liftIO $ Write.readPageFile (contentPath ss uid path)
                 let (rawHeader, written) = either (const ("", body')) (Edit.splitFile . snd) fileE
-                    (s, u) = uid
                 status Net.status201
                 answer $ T.unlines $
-                  [ T.concat ["created ", s, "/", u]
+                  [ "created " <> Url.pageRefText uid
                   , "meta_hash: " <> Edit.textHash rawHeader
                   , "body_hash: " <> Edit.textHash written ] ++
                   [ "path: " <> T.pack path | admin ] ++
@@ -720,16 +686,10 @@ apiMetadata = withBodyText $ \script -> do
     Right cmds -> do
       ss <- asksK id
       loginM <- asksK (K.login . K.requestState)
-      r <- Scotty.liftIO $ Write.runMetaScript ss loginM messageM check cmds
+      r <- liftIO $ Write.runMetaScript ss loginM messageM check cmds
       case r of
         Left f -> writeFailed f
         Right done -> answer $ T.unlines $ Write.metaScriptResult check done
-
--- Replaced by GET /api/guide?topic=metadata-scripts
--- -- | GET /api/metadata-guide: the syntax of the metadata scripts (the same
--- -- text as on the metadata editor)
--- apiMetadataGuide :: ActM ()
--- apiMetadataGuide = answer $ TE.decodeUtf8Lenient DP.metadataScriptPage
 
 
 -- | POST /mcp: a message of the Model Context Protocol (see "Kiwi.Mcp"),
@@ -748,6 +708,6 @@ serveMcp app = do
       failWith Net.status400 $ "unsupported protocol version: " <> TL.toStrict v
     _ -> withBodyText $ \msg -> do
       req <- Scotty.request
-      answer' <- Scotty.liftIO $
+      answer' <- liftIO $
         Mcp.handleMessage (Mcp.appBackend app req) (BL.fromStrict $ TE.encodeUtf8 msg)
       maybe (status Net.status202) Scotty.json answer'

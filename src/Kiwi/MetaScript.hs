@@ -33,7 +33,8 @@ module Kiwi.MetaScript
 
 import           Data.Char (isAlphaNum, isSpace)
 import           Data.Either (partitionEithers)
-import           Data.List (nubBy)
+import           Data.Bifunctor (first)
+import           Data.List (find, nubBy)
 import           Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import           Data.Void (Void)
@@ -41,10 +42,10 @@ import           Text.Megaparsec
 import           Text.Megaparsec.Char (char, hspace, hspace1, string)
 
 import           Kiwi.Meta (clearMeta, emptyMeta, invalidMetaValues, keepOnlyMeta, kiwiKeys,
-                            mergeMeta, parseHeader, writeHeader)
+                            mergeMeta, parseHeader, writeHeader, writeTags)
 import           Kiwi.Tags (segmentsToTag, splitMeta, splitTags, tagToSegments)
 import           Kiwi.Types
-import           Kiwi.Utils (readCustomValue)
+import           Kiwi.Utils (escapeChars, readCustomValue)
 
 
 -- | An item of a "pages" line
@@ -107,9 +108,7 @@ parseScript script =
 
 -- | A line: the items of a "pages" line, or a command waiting for its pages
 parseLine :: Int -> T.Text -> Either String (Either [Target] (Pages -> Command))
-parseLine n l = case runParser (hspace *> lineP <* eof) ("line " ++ show n) l of
-  Left e  -> Left (errorBundlePretty e)
-  Right r -> Right r
+parseLine n l = first errorBundlePretty $ runParser (hspace *> lineP <* eof) ("line " ++ show n) l
   where
     lineP = (Left <$> pagesP) <|> (Right <$> commandP)
     pagesP = keyword "pages" *> (targetP `sepBy1` (char ',' *> hspace))
@@ -213,9 +212,7 @@ fieldKind cmc k
       (Just x, Just y) -> x == y
       _ -> a == b
   | otherwise = List (==)
-  where lookupConfig = case filter ((== k) . cmcName) cmc of
-          c : _ -> Just c
-          []    -> Nothing
+  where lookupConfig = find ((== k) . cmcName) cmc
 
 -- | Applies a command to the header of a page (one of the pages of its
 -- "pages" line): the new header, Nothing when the command does not change
@@ -274,9 +271,9 @@ applyCommand cmc c header
     -- the field with these values, removed without any
     setItems kind xs
       | null xs = Right $ clearMeta [field] header
-      | otherwise = setField field (T.intercalate ", " $ map (escapeItem kind) xs) header
-    escapeItem TagsField' t = escape ",{}" (T.intercalate " > " $ map (escape ">") $ tagToSegments t)
-    escapeItem _ t = escape "," t
+      | otherwise = setField field (itemsText kind xs) header
+    itemsText TagsField' = writeTags
+    itemsText _ = T.intercalate ", " . map (escapeChars ",")
 
     -- the field with the value, as if it were written in the header
     setField k v m = do
@@ -289,7 +286,3 @@ applyCommand cmc c header
       [] -> Nothing
       ls -> Just $ T.intercalate ", " [ T.strip $ fromMaybe l $ T.stripPrefix ":" (T.drop (T.length k) l)
                                       | l <- ls ]
-
--- | Text with these characters escaped by a backslash
-escape :: String -> T.Text -> T.Text
-escape cs = T.concatMap (\ch -> if ch `elem` cs then T.pack ['\\', ch] else T.singleton ch)

@@ -18,7 +18,7 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 
 import           Kiwi.Types (TagId, TagSegments)
-import           Kiwi.Utils (nodup)
+import           Kiwi.Utils (nubSort)
 
 
 -- loisir > sport > escalade =>
@@ -30,7 +30,7 @@ tagToSegments :: TagId -> TagSegments
 tagToSegments = splitTextEsc '>'
 
 tagsListSubSegments :: [TagId] -> [TagSegments]
-tagsListSubSegments = nodup . concatMap tagSubSegments
+tagsListSubSegments = nubSort . concatMap tagSubSegments
 
 segmentsToTag :: TagSegments -> TagId
 segmentsToTag = T.intercalate (T.pack ">") .

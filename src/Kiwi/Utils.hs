@@ -12,8 +12,7 @@ module Kiwi.Utils
   , showCustomValue
   , showLangSetting
     -- * Lists
-  , nodup
-  , fastListDiff
+  , nubSort
     -- * DocIndex queries
   , qAny
   , qOnly
@@ -21,14 +20,18 @@ module Kiwi.Utils
     -- * Files and pages ids
   , isDotFile
   , isValidMdFilename
-    -- * Caching
     -- * IO
   , traverseDir
   , getFileContent
   , timeIO
     -- * Misc
   , splitOnFirst
-  -- , fst3
+  , tshow
+  , countText
+  , lfOnly
+  , escapeChars
+  , quoteETag
+  , unquoteETag
   ) where
 
 import           Control.Monad (forM)
@@ -41,7 +44,6 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TSIO
 import qualified Data.Time as Time
 import           GHC.Clock (getMonotonicTime)
--- import           Network.HTTP.Types.Header (RequestHeaders)
 import qualified System.Directory as D
 import qualified System.FilePath as FP
 import qualified Text.Pandoc.Definition as PD
@@ -64,17 +66,12 @@ asksK = serverM . asks
 
 -- | Whether kiwi writes in this source (see 'SourceMode'); a source unknown
 -- at the last load is read-only
-isWritableSource :: PagesDB -> T.Text -> Bool
+isWritableSource :: PagesDB -> SourceName -> Bool
 isWritableSource db source = M.lookup source (dbSources db) == Just WriteAllowed
 
 
-nodup :: Ord a => [a] -> [a]
-nodup = S.toList . S.fromList
-
-fastListDiff :: Ord a => [a] -> [a] -> [a]
-fastListDiff [] _  = []
-fastListDiff l1 [] = l1
-fastListDiff l1 l2 = S.toList $ S.difference (S.fromList l1) (S.fromList l2)
+nubSort :: Ord a => [a] -> [a]
+nubSort = S.toList . S.fromList
 
 -- | Parse a lang field: "french", "auto/french", or "auto" alone, which
 -- falls back to english
@@ -120,7 +117,6 @@ inlinesText = PW.query textOf
     textOf _          = ""
 
 
-
 -- | yes, true, 1 or no, false, 0, ignoring case
 parseBool :: T.Text -> Maybe Bool
 parseBool b = case T.toLower (T.strip b) of
@@ -157,12 +153,6 @@ showLangSetting (LangAuto l)  = "auto/" <> langName l
 
 -- DocIndex request helpers
 
--- qAll :: (FieldKey key) =>
---         field ->
---         [key] ->
---         DI.Query field DocIndexKey
--- qAll f keys = DI.All f $ S.fromList $ map toKey keys
-
 qAny :: (FieldKey key) =>
         field ->
         [key] ->
@@ -180,20 +170,6 @@ qHasField :: field ->
 qHasField f = DI.HasField f
 
 
--- qRange :: (FieldKey key) =>
---          field ->
---          key -> key ->
---          DI.Query field DocIndexKey
--- qRange f key1 key2 = DI.Range f (toKey key1) (toKey key2)
-
--- qGreaterThanOrEq, qLowerThanOrEq :: (FieldKey key) =>
---                                     field ->
---                                     key ->
---                                     DI.Query field DocIndexKey
--- qGreaterThanOrEq f key = DI.GreaterThanOrEq f $ toKey key
--- qLowerThanOrEq f key = DI.LowerThanOrEq f $ toKey key
-
-
 isDotFile :: FP.FilePath -> Bool
 isDotFile ('.':_) = True
 isDotFile _ = False
@@ -202,25 +178,6 @@ isValidMdFilename :: FP.FilePath -> Bool
 isValidMdFilename [] = False
 isValidMdFilename fp@(first:_) = isAlphaNum first &&
                                  elem (FP.takeExtension fp) [".md", ".markdown"]
-
--- joinPathT :: [T.Text] -> T.Text
--- joinPathT = T.pack . FP.joinPath . map T.unpack
-
--- Caching helpers
-
--- The files of the sources are served by Kiwi.Controller.serveFile, with
--- their own cache headers.
--- initWAICaching :: IO Static.CacheContainer
--- initWAICaching = Static.initCaching (Static.CustomCaching staticCachingHeaders)
---   where
---     staticCachingHeaders :: Static.FileMeta -> RequestHeaders
---     staticCachingHeaders fm =
---       [ ("Cache-Control", "no-transform,public,max-age=3600,s-maxage=3600")
---       , ("Last-Modified", Static.fm_lastModified fm)
---       , ("ETag", Static.fm_etag fm)
---       , ("Vary", "Accept-Encoding")
---       ]
-
 
 -- IO
 
@@ -252,16 +209,34 @@ timeIO x = do
   return (res, aft - bef)
 
 
+-- | The text of a value, as 'show' writes it
+tshow :: Show a => a -> T.Text
+tshow = T.pack . show
 
--- association list merge, left-priority
--- mergeAssoc :: Eq a => [[(a,b)]] -> [(a,b)]
--- mergeAssoc = L.nubBy (\(x,_) (y,_) -> x == y) . concat
+-- | A number of things: "1 page", "2 pages" (the name of one thing, given,
+-- takes an "s" for any other number)
+countText :: Int -> T.Text -> T.Text
+countText n what = T.concat [tshow n, " ", what, if n == 1 then "" else "s"]
+
+-- | The text with LF line ends only (the text areas of the browsers, and
+-- some clients, send CRLF)
+lfOnly :: T.Text -> T.Text
+lfOnly = T.replace "\r\n" "\n"
+
+-- | The text with each of these characters escaped by a backslash
+escapeChars :: [Char] -> T.Text -> T.Text
+escapeChars cs = T.concatMap (\c -> if c `elem` cs then T.pack ['\\', c] else T.singleton c)
+
+-- | A hash (the version of a part of a page) as an entity tag of HTTP,
+-- between quotes
+quoteETag :: T.Text -> T.Text
+quoteETag h = "\"" <> h <> "\""
+
+-- | The hash of an entity tag, without its quotes
+unquoteETag :: T.Text -> T.Text
+unquoteETag = T.filter (/= '"')
 
 splitOnFirst :: T.Text -> T.Text -> Maybe (T.Text, T.Text)
 splitOnFirst sep t = case T.breakOn sep t of
   (_, "") -> Nothing
   (pref,rst) -> Just (pref, T.drop (T.length sep) rst)
-
-
--- fst3 :: (a,b,c) -> a
--- fst3 (a,_,_) = a

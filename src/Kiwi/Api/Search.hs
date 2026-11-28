@@ -17,7 +17,8 @@ module Kiwi.Api.Search
   ) where
 
 import           Data.Char (isSpace)
-import           Data.List (isInfixOf, nub, sortOn)
+import           Data.Containers.ListUtils (nubOrd)
+import           Data.List (isInfixOf, sortOn)
 import           Data.Maybe (fromMaybe)
 import           Data.Ord (Down (..))
 import qualified Data.Set as S
@@ -26,6 +27,7 @@ import qualified Data.Text as T
 import qualified Kiwi.Api.Text as AT
 import           Kiwi.Search (alg, wordsTerms)
 import           Kiwi.Types
+import           Kiwi.Utils (tshow, countText)
 
 
 -- | A query: its words (those of its phrases included), its exact phrases
@@ -63,25 +65,6 @@ data Hit = Hit { hitPage :: Page
                , hitScore :: Float
                , hitTerms :: [T.Text]
                , hitFields :: [PageField] }
-
--- Unused since the API search gives the union of the terms, as /search
--- -- | The pages to show: those with all the terms of the query (True) when
--- -- there are some, else those with some of them (False), best first, with
--- -- the number of the other pages found
--- data Ranked = Ranked { rankedHits :: [Hit]
---                      , rankedComplete :: Bool
---                      , rankedOthers :: Int }
---
--- -- | Pages found for these terms (see 'Ranked')
--- rankHits :: [T.Text] -> [Hit] -> Ranked
--- rankHits terms hits =
---   let n = length (nub terms)
---       (complete, partial) = (filter full hits, filter (not . full) hits)
---       full h = length (hitTerms h) >= n
---       byTerms = sortOn (\h -> (Down (length $ hitTerms h), Down (hitScore h)))
---   in if null complete
---      then Ranked (byTerms partial) False 0
---      else Ranked (byTerms complete) True (length partial)
 
 -- | Whether the title, the summary or the content of a page has the phrase:
 -- its terms follow one another
@@ -144,14 +127,14 @@ searchText :: T.Text -> Lang -> [(T.Text, T.Text)] -> [T.Text] -> (Page -> [(T.T
            -> Int -> [(Hit, [Passage])] -> T.Text
 searchText query lang terms missing fields total results = T.unlines $ header : concatMap hitLines results
   where
-    n = length (nub $ map fst terms)
+    n = length (nubOrd $ map fst terms)
     wordOf t = fromMaybe t (lookup t terms)
     shown = length results
     header = T.concat $
-      [ T.pack (show total), if total == 1 then " page" else " pages", " for ", query
-      , " (", T.toLower (T.pack $ show lang), ")" ]
+      [ countText total "page", " for ", query
+      , " (", T.toLower (tshow lang), ")" ]
       ++ [ ", best first" | total > 1 ]
-      ++ [ T.concat [ ", ", T.pack (show shown)
+      ++ [ T.concat [ ", ", tshow shown
                     , " shown (limit): use more precise words or filters, or raise limit" ]
          | shown < total ]
       ++ [ "; not found: " <> T.intercalate ", " missing | not (null missing) ]
@@ -159,7 +142,7 @@ searchText query lang terms missing fields total results = T.unlines $ header : 
       let p = hitPage h
       in T.concat
            [ AT.pageRef p, "  ", pageTitle p, "  [match "
-           , T.pack (show $ length $ hitTerms h), "/", T.pack (show n)
+           , tshow (length $ hitTerms h), "/", tshow n
            , if length (hitTerms h) < n
              then " (" <> T.intercalate ", " (map wordOf $ hitTerms h) <> ")" else ""
            , " in ", T.intercalate "+" (map fieldName $ hitFields h), "]" ]
@@ -168,7 +151,7 @@ searchText query lang terms missing fields total results = T.unlines $ header : 
          : "  content_size: " <> AT.sizeText (pageContentSize p) (pageContentLines p)
          : [ "  summary: " <> s | Just s <- [pageSummary p] ]
          ++ [ T.concat ["  ", f, ": ", v] | (f, v) <- fields p ]
-         ++ [ T.concat [ "  l.", T.pack (show $ passageLine x)
+         ++ [ T.concat [ "  l.", tshow (passageLine x)
                        , maybe "" (\s -> " § " <> s) (passageSection x), ": ", passageText x ]
             | x <- ps ]
          ++ [""]

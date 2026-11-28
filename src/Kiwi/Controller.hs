@@ -98,7 +98,7 @@ import qualified Kiwi.Browse as Browse
 import qualified Kiwi.Related as Related
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (getDB, asksK, fastListDiff)
+import           Kiwi.Utils (getDB, asksK, tshow)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
 import qualified Utils.DocIndex.Restricted as RDI
@@ -115,7 +115,7 @@ servePage pgId = do
           -- links to the pages the user can not read are shown as broken
           findLinked = fmap K.pageSummary . findPage db
       related <- relatedOf db
-      r <- V.renderPage findLinked p (maybe False (>= K.AccessWrite) level) doc
+      r <- V.renderPage findLinked p (level >= Just K.AccessWrite) doc
                         backLinkPages (related (S.fromList $ map K.pageUID backLinkPages) p)
                         (map K.keywordWord $ K.pageKeywords p)
       htmlETag db r
@@ -216,7 +216,7 @@ serveMetadataEditor = ifAdmin $ editorPage "" Nothing
 
 serveMetaScript :: ActM ()
 serveMetaScript = ifAdmin $ do
-  script <- T.replace "\r\n" "\n" <$> formParam "script"
+  script <- U.lfOnly <$> formParam "script"
   action <- formParam "action"
   let check = action /= ("apply" :: T.Text)
   withEditRequest script $ do
@@ -382,7 +382,7 @@ metaIndex db ctx req =
       -- tags specific handling
       allTagsSegs = Tags.tagsListSubSegments $ K.fromKeys $ fieldKeys K.FieldTag
       queryTagsSegs = Tags.tagsListSubSegments $ K.fromKeys $ reqKeys K.FieldTag
-      nextTags = Tags.filterRootTags $ fastListDiff allTagsSegs queryTagsSegs
+      nextTags = Tags.filterRootTags $ filter (`notElem` queryTagsSegs) allTagsSegs
       tags = (K.FieldTag, map (K.KeyText . Tags.segmentsToTag) nextTags)
       -- sources and custom fields
       fields = K.FieldSource : relevantFields subset (K.customMetaConfig db)
@@ -568,7 +568,7 @@ serveEditor uid lineM = withEditablePage uid $ \p level -> do
       -- the files that the page links, by name
       let source = fst (K.pageUID p)
           files = sortOn (textOrder . T.pack . servedName . FP.takeFileName . snd)
-                    [ (u, path) | u <- U.nodup (K.pageFiles p)
+                    [ (u, path) | u <- U.nubSort (K.pageFiles p)
                                 , Just path <- [M.lookup (source, u) (K.sourceFiles db)] ]
       r <- V.renderEditor p (level >= K.AccessAdmin) (meta, Edit.textHash rawHeader)
                           (body, Edit.textHash body) (fromMaybe 1 lineM) vocabulary files
@@ -581,7 +581,7 @@ serveEditor uid lineM = withEditablePage uid $ \p level -> do
 -- the pages of the source that the user can read, archives included, each
 -- list in the order of the metadata page; the access with the admin right
 -- only (see 'Edit.editorMeta'), never the keys of kiwi ('Meta.kiwiKeys').
-metaVocabulary :: T.Text -> Bool -> ActM [V.VocabularyEntry]
+metaVocabulary :: K.SourceName -> Bool -> ActM [V.VocabularyEntry]
 metaVocabulary source admin = do
   db <- getDB
   loginM <- asksK (K.login . K.requestState)
@@ -754,7 +754,7 @@ saveFailed f = case f of
 
 -- | Runs the action when the user of the request can create a page in this
 -- source (see 'Write.canCreateIn'); 404 for an unknown source
-withCreatableSource :: T.Text -> ActM () -> ActM ()
+withCreatableSource :: K.SourceName -> ActM () -> ActM ()
 withCreatableSource source run = do
   db <- getDB
   loginM <- asksK (K.login . K.requestState)
@@ -768,7 +768,7 @@ withCreatableSource source run = do
 -- new page), INBOX (the folder of the page is chosen when it is saved, and
 -- the files that it links follow it, see 'Write.createPage'), when the user
 -- can create a page there (see 'withCreatableSource')
-withFileFolder :: T.Text -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> ActM ()
+withFileFolder :: K.SourceName -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> ActM ()
 withFileFolder source pageM run = case pageM of
   Just pId -> withEditablePage (source, pId) $ \p _ -> do
     cd <- asksK K.contentDir
@@ -781,7 +781,7 @@ withFileFolder source pageM run = case pageM of
 -- 'K.maxUploadSize' (413 above). The answer is JSON: its uid, its name, and
 -- the text that the editor inserts to link it ('V.insertFileLink'); 400 for
 -- a name that kiwi does not serve (a page…, see 'Files.uploadName').
-serveNewFile :: T.Text -> Maybe T.Text -> T.Text -> ActM ()
+serveNewFile :: K.SourceName -> Maybe T.Text -> T.Text -> ActM ()
 serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withEditRequest "" $
   case Files.uploadName sentName of
     Nothing -> do
@@ -816,7 +816,7 @@ serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withE
 -- | Deletes a file that the editor of a page (its uid; none for a new page)
 -- sent (see 'serveNewFile'), when no page links it (see 'Write.deleteFile';
 -- 409 otherwise), with the right to send files from this editor
-serveDeleteFile :: T.Text -> T.Text -> Maybe T.Text -> ActM ()
+serveDeleteFile :: K.SourceName -> T.Text -> Maybe T.Text -> ActM ()
 serveDeleteFile source uid pageM = withFileFolder source pageM $ \_ -> withEditRequest "" $ do
   ss <- asksK id
   user <- maybe "" K.loginUser <$> asksK (K.login . K.requestState)
@@ -836,7 +836,7 @@ serveNewPageSources = do
 -- | Form of a new page in this source, for a user who can create a page
 -- there: the editor of a page, with a header holding an empty title, and an
 -- empty body
-serveNewPage :: T.Text -> ActM ()
+serveNewPage :: K.SourceName -> ActM ()
 serveNewPage source = withCreatableSource source $ do
   admin <- Auth.isAdmin
   vocabulary <- metaVocabulary source admin
@@ -856,7 +856,7 @@ serveNewPage source = withCreatableSource source $ do
 -- folder that kiwi chooses (a folder or a name given is refused). The
 -- header must have a title. The answer is the URL of the new page; 400 when
 -- the text can not be saved.
-serveCreatePage :: T.Text -> Maybe FP.FilePath -> Maybe FP.FilePath -> Maybe T.Text -> T.Text -> T.Text
+serveCreatePage :: K.SourceName -> Maybe FP.FilePath -> Maybe FP.FilePath -> Maybe T.Text -> T.Text -> T.Text
                 -> ActM ()
 serveCreatePage source folderM nameM messageM meta body =
   withCreatableSource source $ withEditRequest (meta <> body) $ do
@@ -882,7 +882,7 @@ serveCreatePage source folderM nameM messageM meta body =
 -- | The folder where kiwi would file a new page of this source, from the
 -- header and the body sent by its form (the Auto button of an admin, see
 -- 'Write.suggestFolder'); 400 with the reason when they are not a page
-serveSuggestPath :: T.Text -> T.Text -> T.Text -> ActM ()
+serveSuggestPath :: K.SourceName -> T.Text -> T.Text -> ActM ()
 serveSuggestPath source meta body =
   withCreatableSource source $ withEditRequest (meta <> body) $ do
   admin <- Auth.isAdmin
@@ -974,7 +974,7 @@ logMsg level msg = do
 -- type is given by its extension, and its name without its uid
 -- (Content-Disposition). Browsers check its ETag (size and modification
 -- time) at each use.
-serveFile :: T.Text -> T.Text -> ActM ()
+serveFile :: K.SourceName -> T.Text -> ActM ()
 serveFile source uid = do
   let key = (source, uid)
       linked q = RDI.query (K.pagesIndex q) . DI.And . (U.qOnly K.FieldFile key :)
@@ -996,8 +996,8 @@ serveFile source uid = do
             else return Nothing
           case infoE of
             Right (Just (size, mtime)) -> do
-              let etag = T.concat [ "\"", T.pack (show size), "-"
-                                  , T.pack (show (Time.diffUTCTime mtime epoch)), "\"" ]
+              let etag = T.concat [ "\"", tshow size, "-"
+                                  , tshow (Time.diffUTCTime mtime epoch), "\"" ]
               sent <- lookup Net.hIfNoneMatch . Wai.requestHeaders <$> request
               setHeader "ETag" $ TL.fromStrict etag
               setHeader "Cache-Control" "private, no-cache"
@@ -1054,7 +1054,7 @@ serveError e = case fromException e of
   Just (QueryParameterNotFound k) -> missing k
   Just (FormFieldNotFound k) -> missing k
   Just (FailedToParseParameter k _ _) -> serveBadRequest $ "invalid value for " <> k
-  _ -> serveFailure $ T.pack $ show e
+  _ -> serveFailure $ tshow e
   where missing k = serveBadRequest $ "missing parameter: " <> k
 
 -- | An error of the server (500): it is logged, and not detailed on the page
@@ -1151,7 +1151,7 @@ withETag run = do
 htmlETag :: K.PagesDB -> TL.Text -> ActM ()
 htmlETag db r = do
   key <- etagKey
-  let etag = BS.concat [ "W/\"", TE.encodeUtf8 $ T.pack $ show $
+  let etag = BS.concat [ "W/\"", TE.encodeUtf8 $ tshow $
                                  hashlazy @SHA1 (TLE.encodeUtf8 r), "\"" ]
       keep m = M.insert key (K.dbGeneration db, etag) $
                if M.size m >= maxETags then M.empty else m
@@ -1198,4 +1198,3 @@ hasArchives = do
   db <- getDB
   loginM <- asksK (K.login . K.requestState)
   return $ not $ S.null $ RDI.queryIdSet (K.pagesIndex db) (Auth.readableQuery loginM True)
-

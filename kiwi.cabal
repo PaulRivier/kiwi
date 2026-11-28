@@ -36,7 +36,7 @@ source-repository head
 
 
 common ghc-opts
-  default-language:   GHC2021
+  default-language:   GHC2024
   default-extensions: OverloadedStrings
   ghc-options:        -Wall -Wunused-packages
                       -Werror=incomplete-patterns

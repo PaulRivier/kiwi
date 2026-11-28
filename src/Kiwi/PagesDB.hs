@@ -1,6 +1,3 @@
-{-# LANGUAGE BangPatterns #-}
-{-# LANGUAGE LambdaCase #-}
-
 module Kiwi.PagesDB
   ( updatePagesDB
   , reloadPages
@@ -26,8 +23,6 @@ import           Data.SearchEngine (insertDocs, deleteDoc)
 import qualified Data.SearchEngine as SE
 import qualified Data.Set as S
 import qualified Data.Text as T
--- import qualified Data.Time.Calendar as Cal
--- import qualified Data.Time.Clock as C
 import qualified System.Directory as D
 import qualified System.FilePath as FP
 import           Text.Printf (printf)
@@ -43,7 +38,7 @@ import           Kiwi.Search
 import           Kiwi.Types
 import           Kiwi.Pandoc (Loaded (..), loadPageIO, pagePath)
 import           Kiwi.Tags (tagSubSegments, segmentsToTag)
-import           Kiwi.Utils (traverseDir, nodup, isDotFile, isValidMdFilename, timeIO)
+import           Kiwi.Utils (traverseDir, nubSort, isDotFile, isValidMdFilename, timeIO, tshow, countText)
 import qualified Utils.DocIndex as DI
 import qualified Utils.DocIndex.Restricted as RDI
 
@@ -176,9 +171,6 @@ updatePagesDB logger' contentDir' db = do
               , searchEngine = newEngine
               , dbKeywordsState = keywords }
   where
-    -- TODO : gérer des conditions de rechargement
-    -- getCondition = return False
-
     dbPages = RDI.documentsList $ pagesIndex db
     loadedByPath = M.fromList [ (pageAbsoluteFSPath pg, pg) | pg <- dbPages ]
 
@@ -299,7 +291,7 @@ writePageFiles logger' contentDir' what texts = fmap concat $
   forM (M.toList $ M.fromListWith (flip (++)) [ (sourceOf p, [x]) | x@(p, _) <- texts ]) $
     \(source, ts) -> do
       let root = contentDir' FP.</> T.unpack source
-      pre <- commitPaths logger' root "Kiwi: pre-update commit of" (count "pages" ts) (map fst ts)
+      pre <- commitPaths logger' root "Kiwi: pre-update commit of" (countText (length ts) "page") (map fst ts)
       results <- case pre of
         Left e -> return [ (p, Left $ "not committed before its write: " ++ e) | (p, _) <- ts ]
         Right () -> forM ts $ \(p, t) ->
@@ -308,14 +300,12 @@ writePageFiles logger' contentDir' what texts = fmap concat $
         logger' L.Error $ T.pack $ concat [ "unable to write the file ", p, " : ", e ]
       let ok = [ p | (p, Right ()) <- results ]
       unless (null ok) $ do
-        logger' L.Info $ T.concat [ what, " ", T.pack (show $ length ok), " pages" ]
-        void $ commitPaths logger' root (T.concat ["Kiwi: ", what]) (count "pages" ok) ok
+        logger' L.Info $ T.concat [ what, " ", countText (length ok) "page" ]
+        void $ commitPaths logger' root (T.concat ["Kiwi: ", what]) (countText (length ok) "page") ok
       return results
   where sourceOf = fst . pagePath contentDir'
 
 -- | "N WHAT", N being the number of items
-count :: T.Text -> [a] -> T.Text
-count what xs = T.concat [T.pack (show $ length xs), " ", what]
 
 -- | Commits these files of the source whose folder is given, with the
 -- message "PREFIX COUNT" (see 'Git.commitFiles'); the commit and the
@@ -327,7 +317,7 @@ commitPaths logger' root prefix n paths = Git.commitFiles root paths "Kiwi" (T.c
     return $ Left e
   Right committed -> do
     unless (null committed) $ logger' L.Info $ T.concat
-      [ prefix, ": ", T.pack (show $ length committed), " files committed" ]
+      [ prefix, ": ", tshow (length committed), " files committed" ]
     return $ Right ()
 
 
@@ -343,9 +333,9 @@ commitPaths logger' root prefix n paths = Git.commitFiles root paths "Kiwi" (T.c
 -- the files that would be renamed are left out. Returns the table of the
 -- files, and the files that could not be renamed (they have no uid), as
 -- load errors.
-resolveFiles :: L.Logger -> (T.Text -> Bool) -> FP.FilePath -> M.Map (T.Text, T.Text) FP.FilePath ->
+resolveFiles :: L.Logger -> (T.Text -> Bool) -> FP.FilePath -> M.Map FileKey FP.FilePath ->
                 [(T.Text, FP.FilePath)] ->
-                IO (M.Map (T.Text, T.Text) FP.FilePath, [(T.Text, FP.FilePath, T.Text)])
+                IO (M.Map FileKey FP.FilePath, [(SourceName, FP.FilePath, T.Text)])
 resolveFiles logger' writable contentDir' previous files = do
   assigned <- assign S.empty $ known ++ others
   let (renames, leftOut) = partition (\((source, _), _, _) -> writable source)
@@ -357,7 +347,7 @@ resolveFiles logger' writable contentDir' previous files = do
     forM (M.toList $ M.fromListWith (flip (++)) [ (fst k, [x]) | x@(k, _, _) <- renames ]) $
       \(source, rs) -> do
         let root = contentDir' FP.</> T.unpack source
-        pre <- commitPaths logger' root "Kiwi: pre-update commit of" (count "files" rs)
+        pre <- commitPaths logger' root "Kiwi: pre-update commit of" (countText (length rs) "file")
                            [ full k p | (k, p, _) <- rs ]
         results <- forM rs $ \(k, path, new) -> do
           let target = full k new
@@ -373,9 +363,9 @@ resolveFiles logger' writable contentDir' previous files = do
             Right () -> logger' L.Debug $ T.concat [ "uid assigned, ", T.pack (full k new) ]
           return (k, path, new, r)
         let ok = [ (k, path, new) | (k, path, new, Right ()) <- results ]
-        logger' L.Info $ T.concat [ "uid assigned to ", T.pack (show $ length ok), " files" ]
+        logger' L.Info $ T.concat [ "uid assigned to ", countText (length ok) "file" ]
         unless (null ok) $ void $
-          commitPaths logger' root "Kiwi: uid assigned to" (count "files" ok)
+          commitPaths logger' root "Kiwi: uid assigned to" (countText (length ok) "file")
                       (concat [ [full k path, full k new] | (k, path, new) <- ok ])
         return results
   let failed = S.fromList $ [ k | (k, _, _, Left _) <- results ] ++ [ k | (k, _, _) <- leftOut ]
@@ -401,21 +391,18 @@ resolveFiles logger' writable contentDir' previous files = do
       if S.member (source, u) used then newUid used source else return u
 
 
-
-
 -- | The links to pages that are not in the index, with the page of each one,
 -- by file path of the page then target. Given the index restricted to the
 -- pages a user can read, the links that are broken for this user.
 brokenLinks :: RDI.RestrictedDocIndex Page PageUID MetaField DocIndexKey -> [(Page, PageUID)]
 brokenLinks idx =
   [ (pg, uid) | pg <- sortOn pageAbsoluteFSPath $ RDI.documentsList idx
-              , uid <- nodup $ pageLinks pg
+              , uid <- nubSort $ pageLinks pg
               , isNothing $ RDI.findDoc idx uid ]
 
 
 emptyPagesDB :: MetaData -> [CustomMetaConfig] -> [SourceConfig] -> PagesDB
 emptyPagesDB md cmc sc =
-    -- let oldDate = C.UTCTime (Cal.fromGregorian 2000 1 1) (C.secondsToDiffTime 0)
     PagesDB { defaultMeta = md
             , customMetaConfig = cmc
             , sourcesConfig = sc
@@ -423,7 +410,6 @@ emptyPagesDB md cmc sc =
             , dbGeneration = 0
             , loadErrors = []
             , sourceFiles = M.empty
-            -- , lastUpdate = oldDate
             , pagesIndex = RDI.whole $ DI.empty pageUID (pageExtractKeys cmc)
             , searchEngine = initPageSearchEngine
             , dbKeywordsState = emptyKeywords }
@@ -462,17 +448,9 @@ extractTags :: Page -> [TagId]
 extractTags p = concatMap expandSubTags $ pageTags p
   where expandSubTags = map segmentsToTag . tagSubSegments
 
--- mkPageRelPath :: FP.FilePath -> FP.FilePath -> T.Text
--- mkPageRelPath top pgPath =
---   T.pack $ FP.makeRelative top pgPath
-
-
-
 mkField :: (Ord keyRaw) =>
            field ->
            (keyRaw -> key) ->
            (doc -> [keyRaw]) ->
            DI.Field doc field key
-mkField fld mkKey extract = DI.Field fld (\doc -> map mkKey $ nodup $ extract doc)
-
-
+mkField fld mkKey extract = DI.Field fld (\doc -> map mkKey $ nubSort $ extract doc)

@@ -1,4 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
 module Kiwi.RelatedSpec (relatedSpec) where
 
 import qualified Data.Map.Strict as M

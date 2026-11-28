@@ -102,7 +102,7 @@ customMetaParser name' = do
                             }
 
 
-sourceConfigParser :: T.Text -> SectionParser K.SourceConfig
+sourceConfigParser :: K.SourceName -> SectionParser K.SourceConfig
 sourceConfigParser source = do
   access <- fieldDefOf "access" accessList []
   lang <- fieldMbOf "lang" U.parseLangSetting
@@ -150,14 +150,6 @@ flagOr def key t = case T.toLower (T.strip t) of
   "false" -> Right False
   _       -> Left $ "invalid " ++ key ++ " value " ++ show (T.strip t)
                     ++ ", allowed values: yes, no"
-
--- -- | A page as SOURCE/UID, nothing when empty
--- pageRef :: T.Text -> Either String (Maybe K.PageUID)
--- pageRef t = case T.breakOn "/" (T.strip t) of
---   ("", "") -> Right Nothing
---   (s, u) | not (T.null s), Just uid <- T.stripPrefix "/" u, Meta.isValidUid uid
---            -> Right $ Just (s, uid)
---   _ -> Left $ "invalid page " ++ show (T.strip t) ++ ", expected SOURCE/UID"
 
 -- | The file of the guide of the user for the agents, if any: its path in
 -- the config, relative to the folder of the config file (given), or absolute

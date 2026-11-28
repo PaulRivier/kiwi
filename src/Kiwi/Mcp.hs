@@ -25,6 +25,7 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as AT
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.CaseInsensitive as CI
+import           Data.Foldable (toList)
 import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -35,6 +36,9 @@ import           Paths_kiwi (version)
 import           Data.Version (showVersion)
 import           Utils.Prose (prose)
 import           Utils.WaiCall (callApp, localRequest)
+import           Kiwi.Utils (tshow)
+import qualified Kiwi.Url as Url
+import qualified Kiwi.Utils as U
 
 
 -- | A request to the API: method, path, query parameters, headers and body
@@ -125,7 +129,7 @@ request backend method params = case method of
           let ok = st >= 200 && st < 300
           return $ Right $ toolResult (not ok) $
             if ok then toolOutput t headers body
-            else T.concat [ "error ", T.pack (show st), ": ", body ]
+            else T.concat [ "error ", tshow st, ": ", body ]
   _ -> return $ Left (-32601, "unknown method: " <> method)
   where
     callParser = A.withObject "params" $ \o ->
@@ -141,28 +145,6 @@ instructions =
     metadata. When the user talks about kiwi, call the tool guide first, before any other
     kiwi tool.
   |]
-
--- The guide given whole as instructions, cut to fit the clients: replaced
--- by the short 'instructions' (2026-11-22).
--- -- | Largest instructions given to the clients, in characters: Claude Code
--- -- cuts the instructions of a server after 4096 characters
--- instructionsLimit :: Int
--- instructionsLimit = 4096
---
--- -- | The instructions of the server, from the guide: the guide whole when it
--- -- holds in 'instructionsLimit' characters, else its first lines, cut at the
--- -- end of a line, followed by a note (the tool guide gives it whole)
--- instructionsText :: T.Text -> T.Text
--- instructionsText g
---   | T.length g <= instructionsLimit = g
---   | otherwise =
---       let start = T.take (instructionsLimit - T.length cutNote) g
---           kept = case T.breakOnEnd "\n" start of
---                    ("", _) -> start
---                    (upToLine, _) -> upToLine
---       in kept <> cutNote
---   where
---     cutNote = "\n(cut: the tool guide gives the rest)\n"
 
 toolResult :: Bool -> T.Text -> A.Value
 toolResult isError txt = A.object
@@ -222,7 +204,7 @@ archiveProp = ("archive", prop "boolean" "true to look in the archived pages ins
 text :: A.Object -> T.Text -> Maybe T.Text
 text o k = case KM.lookup (AK.fromText k) o of
   Just (A.String s) -> Just s
-  Just (A.Number n) -> Just $ T.pack $ show (round n :: Integer)
+  Just (A.Number n) -> Just $ tshow (round n :: Integer)
   _ -> Nothing
 
 -- | The strings of a list argument. Some clients send a list as a string
@@ -235,7 +217,7 @@ texts o k = case KM.lookup (AK.fromText k) o of
     | Just (A.Array vs) <- A.decodeStrict (TE.encodeUtf8 s) -> strings vs
     | otherwise -> [s]
   _ -> []
-  where strings vs = [ s | A.String s <- foldr (:) [] vs ]
+  where strings vs = [ s | A.String s <- toList vs ]
 
 -- | A boolean argument: true, or the string "true" (some clients send
 -- every argument as a string)
@@ -251,12 +233,23 @@ contextParams o = [ ("source", s) | s <- texts o "sources" ] ++ [ ("archive", "y
 optional :: A.Object -> [T.Text] -> [(T.Text, T.Text)]
 optional o ks = mapMaybe (\k -> (,) k <$> text o k) ks
 
--- | A page reference SOURCE/UID
-pagePath :: T.Text -> Either T.Text (T.Text, T.Text)
-pagePath ref = case T.breakOn "/" (T.strip ref) of
-  (s, u) | not (T.null s), Just uid <- T.stripPrefix "/" u, not (T.null uid), not ("/" `T.isInfixOf` uid)
-           -> Right (s, uid)
-  _ -> Left $ "invalid page " <> ref <> ", expected SOURCE/UID"
+-- | A required argument, or why it is missing
+required :: A.Object -> T.Text -> Either T.Text T.Text
+required o k = maybe (Left $ "missing argument: " <> k) Right (text o k)
+
+-- | The page of the argument "page", SOURCE/UID (see 'Url.parsePageRef')
+pageArg :: A.Object -> Either T.Text (T.Text, T.Text)
+pageArg o = do
+  ref <- required o "page"
+  maybe (Left $ "invalid page " <> ref <> ", expected SOURCE/UID") Right $ Url.parsePageRef ref
+
+-- | Path of the API for a part of a page ("page-meta", "page-body")
+pageApiPath :: T.Text -> (T.Text, T.Text) -> T.Text
+pageApiPath part (s, u) = T.concat ["/api/", part, "/", s, "/", u]
+
+-- | A JSON body of a request
+jsonBody :: A.Value -> T.Text
+jsonBody = TE.decodeUtf8 . BL.toStrict . A.encode
 
 asIs :: [(T.Text, T.Text)] -> T.Text -> T.Text
 asIs _ body = body
@@ -280,9 +273,9 @@ tools =
        ++ selectionProps ++
        [ ("limit", prop "integer" "Maximum number of pages (10 by default).") ])
       ["query"]
-      (\o -> case text o "query" of
-               Nothing -> Left "missing argument: query"
-               Just q -> Right $ apiGet "/api/search" (("q", q) : ("show", "keywords") : selectionParams o ++ optional o ["limit"]))
+      (\o -> do
+          q <- required o "query"
+          return $ apiGet "/api/search" (("q", q) : ("show", "keywords") : selectionParams o ++ optional o ["limit"]))
       asIs
   , Tool "facets" "Explore the metadata" ReadOnly
       [prose|
@@ -339,8 +332,8 @@ tools =
       [ ("page", prop "string" "The page, as SOURCE/UID.") ]
       ["page"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
-          return $ apiGet (T.concat ["/api/page-meta/", s, "/", u]) [])
+          uid <- pageArg o
+          return $ apiGet (pageApiPath "page-meta" uid) [])
       withVersion
   , Tool "write_page_meta" "Rewrite the header of a page" Destructive
       [prose|
@@ -356,11 +349,11 @@ tools =
       , messageProp ]
       ["page", "hash", "meta"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
-          h <- maybe (Left "missing argument: hash") Right (text o "hash")
-          m <- maybe (Left "missing argument: meta") Right (text o "meta")
-          return $ ApiRequest "PUT" (T.concat ["/api/page-meta/", s, "/", u]) (optional o ["message"])
-                     [("If-Match", "\"" <> h <> "\"")] m)
+          uid <- pageArg o
+          h <- required o "hash"
+          m <- required o "meta"
+          return $ ApiRequest "PUT" (pageApiPath "page-meta" uid) (optional o ["message"])
+                     [("If-Match", U.quoteETag h)] m)
       asIs
   , Tool "read_page_body" "Read the body of a page" ReadOnly
       [prose|
@@ -382,8 +375,8 @@ tools =
       , ("numbered", prop "boolean" "true to number the lines.") ]
       ["page"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
-          return $ apiGet (T.concat ["/api/page-body/", s, "/", u])
+          uid <- pageArg o
+          return $ apiGet (pageApiPath "page-body" uid)
                           ( optional o ["part", "title", "from", "to"]
                             ++ [ ("numbered", "yes") | flag o "numbered" ] ))
       withVersion
@@ -411,11 +404,11 @@ tools =
       , messageProp ]
       ["page", "edits"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
+          uid <- pageArg o
           edits <- maybe (Left "missing argument: edits") Right (KM.lookup "edits" o)
-          return $ ApiRequest "PATCH" (T.concat ["/api/page-body/", s, "/", u]) (optional o ["message"])
+          return $ ApiRequest "PATCH" (pageApiPath "page-body" uid) (optional o ["message"])
                      [("Content-Type", "application/json")]
-                     (TE.decodeUtf8 $ BL.toStrict $ A.encode $ A.object ["edits" .= edits]))
+                     (jsonBody $ A.object ["edits" .= edits]))
       asIs
   , Tool "edit_page_body_by_lines" "Edit a page by lines" Destructive
       [prose|
@@ -449,12 +442,12 @@ tools =
       , messageProp ]
       ["page", "hash", "edits"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
-          h <- maybe (Left "missing argument: hash") Right (text o "hash")
+          uid <- pageArg o
+          h <- required o "hash"
           edits <- maybe (Left "missing argument: edits") Right (KM.lookup "edits" o)
-          return $ ApiRequest "PATCH" (T.concat ["/api/page-body/", s, "/", u]) (optional o ["message"])
-                     [("Content-Type", "application/json"), ("If-Match", "\"" <> h <> "\"")]
-                     (TE.decodeUtf8 $ BL.toStrict $ A.encode $ A.object ["lines" .= edits]))
+          return $ ApiRequest "PATCH" (pageApiPath "page-body" uid) (optional o ["message"])
+                     [("Content-Type", "application/json"), ("If-Match", U.quoteETag h)]
+                     (jsonBody $ A.object ["lines" .= edits]))
       asIs
   , Tool "write_page_body" "Rewrite the body of a page" Destructive
       [prose|
@@ -470,11 +463,11 @@ tools =
       , messageProp ]
       ["page", "hash", "body"]
       (\o -> do
-          (s, u) <- maybe (Left "missing argument: page") pagePath (text o "page")
-          h <- maybe (Left "missing argument: hash") Right (text o "hash")
-          b <- maybe (Left "missing argument: body") Right (text o "body")
-          return $ ApiRequest "PUT" (T.concat ["/api/page-body/", s, "/", u]) (optional o ["message"])
-                     [("If-Match", "\"" <> h <> "\"")] b)
+          uid <- pageArg o
+          h <- required o "hash"
+          b <- required o "body"
+          return $ ApiRequest "PUT" (pageApiPath "page-body" uid) (optional o ["message"])
+                     [("If-Match", U.quoteETag h)] b)
       asIs
   , Tool "create_page" "Create a page" Additive
       [prose|
@@ -491,12 +484,12 @@ tools =
       , messageProp ]
       ["source", "meta", "body"]
       (\o -> do
-          s <- maybe (Left "missing argument: source") Right (text o "source")
-          m <- maybe (Left "missing argument: meta") Right (text o "meta")
-          b <- maybe (Left "missing argument: body") Right (text o "body")
+          s <- required o "source"
+          m <- required o "meta"
+          b <- required o "body"
           return $ ApiRequest "POST" ("/api/pages/" <> s) (optional o ["message"])
                      [("Content-Type", "application/json")]
-                     (TE.decodeUtf8 $ BL.toStrict $ A.encode $ A.object ["meta" .= m, "body" .= b]))
+                     (jsonBody $ A.object ["meta" .= m, "body" .= b]))
       asIs
   , Tool "edit_metadata" "Apply a metadata script" Destructive
       [prose|
@@ -515,7 +508,7 @@ tools =
       , messageProp ]
       ["script"]
       (\o -> do
-          sc <- maybe (Left "missing argument: script") Right (text o "script")
+          sc <- required o "script"
           return $ ApiRequest "POST" "/api/metadata" (optional o ["message"]) [] sc)
       asIs
   , Tool "check_metadata" "Check a metadata script" ReadOnly
@@ -528,7 +521,7 @@ tools =
       [ ("script", prop "string" "The lines of the script; # starts a comment.") ]
       ["script"]
       (\o -> do
-          sc <- maybe (Left "missing argument: script") Right (text o "script")
+          sc <- required o "script"
           return $ ApiRequest "POST" "/api/metadata" [("check", "yes")] [] sc)
       asIs
   , Tool "guide" "Guide of the wiki" ReadOnly
@@ -548,7 +541,7 @@ tools =
     -- the hash and the lines of a part of a page (ETag and Kiwi-Lines),
     -- before its text
     withVersion headers body =
-      let etag = T.filter (/= '"') <$> lookup "etag" headers
+      let etag = U.unquoteETag <$> lookup "etag" headers
           range = lookup "kiwi-lines" headers
       in T.concat [ maybe "" (\h -> "hash: " <> h <> "\n") etag
                   , maybe "" (\r -> "lines: " <> r <> "\n") range

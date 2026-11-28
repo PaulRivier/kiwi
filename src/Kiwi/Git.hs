@@ -1,5 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
-
 -- | Commit of the files written by kiwi in a source, whose folder is the top
 -- of a git repository (see 'isRepositoryRoot'). The git program is called
 -- (no shell, arguments as a list), with a time limit, the standard input

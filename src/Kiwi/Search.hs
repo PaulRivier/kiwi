@@ -1,5 +1,3 @@
-{-# LANGUAGE NamedFieldPuns #-}
-
 module Kiwi.Search (
     initPageSearchEngine
   , searchPages
@@ -18,11 +16,10 @@ module Kiwi.Search (
   , alg
   ) where
 
--- import           Data.Text.ICU.Char
--- import           Data.Text.ICU.Normalize2
 import Data.Char (generalCategory, GeneralCategory(NonSpacingMark), isAscii,
                   isPunctuation, isSpace, isSymbol)
-import Data.List (find, findIndex, groupBy, nub)
+import Data.Containers.ListUtils (nubOrd)
+import Data.List (find, findIndex, groupBy)
 import Data.Function (on)
 import Data.Maybe (fromMaybe)
 import Data.Text.Normalize (normalize, NormalizationMode(NFC, NFD))
@@ -52,15 +49,11 @@ pageSearchConfig =
   where
     extractTokens :: Page -> PageField -> [T.Text]
     extractTokens p TitleField   = extractTerms (alg $ pageLang p) $ pageTitle p
+    -- the tags are indexed word by word, without a "[tag]" term
     extractTokens p TagsField    = concatMap (extractTerms (alg $ pageLang p)) $
                                    pageTags p
     extractTokens p SummaryField = maybe [] (extractTerms (alg $ pageLang p)) $ pageSummary p
     extractTokens p ContentField = extractTerms (alg $ pageLang p) $ pagePlainText p
-
-    -- the tags are indexed word by word, without the term "[tag]" of before:
-    -- dans le cas des tags, on indexe le tag sous sa forme canonique
-    -- [tag] ainsi que les termes qui le composent
-    -- extractTagTokens lg' t = (T.concat ["[", T.toLower t, "]"]) : extractTerms lg' t
 
 
 -- | Visible pages matching the query terms, best first, without the pages
@@ -96,7 +89,7 @@ explainPages :: PageSearchEngine -> [T.Text] -> [(PageUID, Float, [T.Text])]
 explainPages se terms =
   [ (uid, overallScore e, [ t | (t, uids) <- termPages, S.member uid uids ])
   | (e, uid) <- queryExplain se terms ]
-  where termPages = [ (t, S.fromList $ map snd $ queryExplain se [t]) | t <- nub terms ]
+  where termPages = [ (t, S.fromList $ map snd $ queryExplain se [t]) | t <- nubOrd terms ]
 
 -- | Fields of a page that contain one of the terms (stems, see
 -- 'extractTerms'), in the lang of the page
@@ -114,7 +107,7 @@ maxResults = 12
 -- | Minimal score of a displayed page, as a ratio of the best score. The score
 -- of a term is capped (see 'paramK1'), so a page with two of the terms has
 -- about twice the score of a page with only one of them, if they are about as
--- rare: 0.5 keeps the pages close to the best one. 0 displays all the pages.
+-- rare: 0.4 keeps the pages close to the best one. 0 displays all the pages.
 relevanceThreshold :: Float
 relevanceThreshold = 0.4
 
@@ -145,7 +138,7 @@ searchLang :: LangSetting     -- ^ default lang
            -> S.Set T.Text    -- ^ sources of the context
            -> Lang
 searchLang defLang configs allSources ctxSources =
-  case nub (map sourceLang sources) of
+  case nubOrd (map sourceLang sources) of
     [l] -> l
     _   -> baseLang defLang
   where
@@ -205,11 +198,6 @@ wordsTerms lg ws = regroup (map length tokens) $ map stripAccents $ stems lg $ c
 langCodes :: [(T.Text, Lang)]
 langCodes = [ (K.langCode l, l) | l <- [minBound .. maxBound] ]
 
--- pageContent :: P.Pandoc -> T.Text
--- pageContent doc = case (P.runPure $ P.writePlain P.def doc) of
---                     Right r ->  r
---                     Left _ -> T.empty
-
 -- | Terms of the pages and of the queries. Words are stemmed with their
 -- accents (in NFC, as Snowball expects), and the accents are removed from the
 -- stems
@@ -240,14 +228,6 @@ writtenWords = filter (not . T.null) . T.split isBreak . nfc
 wordStems :: Algorithm -> [T.Text] -> [T.Text]
 wordStems lg = map stripAccents . stems lg . map (nfc . T.toLower)
 
--- tokenizeText :: S.Set Char -> T.Text -> [T.Text]
--- tokenizeText brk = filter (not . T.null) .
---                      T.split isBreak .
---                      T.toLower
---   where
---     isBreak c = S.member c brk
-
-
 
 -- | Text in NFC (an ASCII text is: most words and many pages)
 nfc :: T.Text -> T.Text
@@ -259,14 +239,6 @@ stripAccents :: T.Text -> T.Text
 stripAccents t
   | T.all isAscii t = t  -- most words: no normalization
   | otherwise = T.filter ((/= NonSpacingMark) . generalCategory) $ normalize NFD t
-
--- normalizeText :: T.Text -> T.Text
--- normalizeText = T.filter (not . property Diacritic) .
---                 normalize NFD
-
--- breakSet :: S.Set Char
--- breakSet = S.fromList " \n&~\"#'{([-|`\\_^@)]=}+%*<>,?;.:/!§$€«» ’‘"
-
 
 
 -- | Ranking parameters of the search engine (undocumented in full-text-search,
@@ -339,7 +311,6 @@ defaultSearchRankParameters =
     paramFieldWeights ContentField = 1
 
 
-
 alg :: Lang -> Algorithm
 alg l = case l of
   K.Danish -> SB.Danish
@@ -357,5 +328,3 @@ alg l = case l of
   K.Spanish -> SB.Spanish
   K.Swedish -> SB.Swedish
   K.Turkish -> SB.Turkish
-
-

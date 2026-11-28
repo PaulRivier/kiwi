@@ -12,6 +12,8 @@ module Kiwi.Url
   , inContext
   , searchUrl
   , renderParams
+  , pageRefText
+  , parsePageRef
   ) where
 
 import qualified Data.Set as S
@@ -21,6 +23,18 @@ import qualified Network.HTTP.Types.URI as URI
 
 import           Kiwi.Types
 
+
+-- | A page as SOURCE/UID (answers of the API, commit messages)
+pageRefText :: PageUID -> T.Text
+pageRefText (s, u) = s <> "/" <> u
+
+-- | A page written SOURCE/UID (spaces around ignored): a source and a uid,
+-- neither of them empty; a source name has no "/", a uid neither
+parsePageRef :: T.Text -> Maybe PageUID
+parsePageRef ref = case T.breakOn "/" (T.strip ref) of
+  (s, u) | not (T.null s), Just uid <- T.stripPrefix "/" u, not (T.null uid), not ("/" `T.isInfixOf` uid)
+           -> Just (s, uid)
+  _ -> Nothing
 
 pageUrl :: Page -> T.Text
 pageUrl = pageUIDUrl . pageUID
@@ -66,11 +80,6 @@ searchUrl ctx query = "/search" <> renderParams (("query", query) : contextParam
 renderParams :: [(T.Text, T.Text)] -> T.Text
 renderParams ps = TE.decodeUtf8 $ URI.renderQuery True
   [ (TE.encodeUtf8 n, Just $ TE.encodeUtf8 v) | (n, v) <- ps ]
-
--- (unused since the links are by uid, see 'Kiwi.View.cmLink')
--- pageUIDLink :: Page -> T.Text
--- pageUIDLink p = let (_,i) = pageUID p in
---   T.concat ["/", i]
 
 -- | Encodes a path segment: every character but the letters, digits, and
 -- "-_.~:@&=+$," ('/', '?', '#', '%' and spaces are encoded)

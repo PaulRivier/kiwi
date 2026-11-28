@@ -1,4 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
 module Kiwi.KeywordsSpec (keywordsSpec) where
 
 import qualified Data.Map.Strict as M
