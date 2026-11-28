@@ -81,14 +81,14 @@ pagesText linkField fields total pages = T.unlines $ header : concatMap pageLine
       "title" -> Just (pageTitle p)
       "tags" -> list (map tagText $ pageTags p)
       "summary" -> pageSummary p
-      "lang" -> Just (showCustomValue $ KeyLang $ pageLang p)
+      "lang" -> Just (showValue $ KeyLang $ pageLang p)
       "modified" -> Just (dayText $ pageMTime p)
       "content_size" -> Just (sizeText (pageContentSize p) (pageContentLines p))
       "links" -> linkField p f
       "backlinks" -> linkField p f
       "keywords" -> linkField p f
       "related" -> linkField p f
-      _ -> list [ showCustomValue k | CustomMetaData f' ks <- pageCustomMeta p, f' == f, k <- ks ]
+      _ -> list [ showValue k | CustomMetaData f' ks <- pageCustomMeta p, f' == f, k <- ks ]
     list vs = if null vs then Nothing else Just (T.intercalate ", " vs)
 
 -- | Facets of some pages of a source: their tags (each one with its parents,

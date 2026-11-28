@@ -60,14 +60,14 @@ import qualified Kiwi.Mcp as Mcp
 import qualified Kiwi.MetaScript as MS
 import           Kiwi.Order (keyOrder, segOrder, textOrder)
 import           Kiwi.Request (answer, failWith, failureAnswer, findFreshPage, findPage, getRestrictedDB,
-                               relatedOf, sameOrigin, withContext, withLogin)
+                               relatedOf, sameOrigin, withAccount, withContext, withLogin)
 import           Kiwi.Pandoc (pageDoc)
 import           Kiwi.Search (alg, explainPages, extractTerms, queryLang, searchLang, termFields)
 import           Kiwi.Types (ActM)
 import qualified Kiwi.Types as K
 import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
-import           Kiwi.Utils (asksK, getDB, tshow, askState, askLogin, askUser, askContext)
+import           Kiwi.Utils (asksK, getDB, tshow, askState, askLogin, askContext)
 import qualified Kiwi.Utils as U
 import qualified Kiwi.Write as Write
 import qualified Utils.DocIndex.Restricted as RDI
@@ -224,13 +224,13 @@ apiFacets = withSelection ["show"] $ \db pages -> do
               count f k = S.size $ RDI.lookupIndex sub f k
               tags = sortOn (map segOrder . Tags.tagToSegments . fst)
                        [ (t, count K.FieldTag k) | k@(K.KeyText t) <- RDI.getFieldKeys sub K.FieldTag ]
-              langs = [ (Browse.showKeyLabel k, count K.FieldLang k)
+              langs = [ (K.showValue k, count K.FieldLang k)
                       | k <- RDI.getFieldKeys sub K.FieldLang ]
               folders = AT.folderCounts
                           [ U.pageInSource cd p
                           | p <- RDI.documentsList sub ]
               customs = [ (K.cmcName c, typeName (K.cmcType c) <> maybe "" ("; " <>) (K.cmcDescription c),
-                           [ (Browse.showKeyLabel k, count f k)
+                           [ (K.showValue k, count f k)
                            | k <- sortOn keyOrder (RDI.getFieldKeys sub f) ])
                         | c <- sortOn (textOrder . K.cmcName) (K.customMetaConfig db)
                         , wants (K.cmcName c)
@@ -468,17 +468,17 @@ withBodyText run = do
 maxTextLength :: Int
 maxTextLength = 1000000
 
--- | The page of the request, when the user can write it, with their right,
--- as its file is now (see 'findFreshPage'); 404 when the user can not read
--- it, 403 when they can not write it
-withWritablePage :: K.SourceName -> T.Text -> (K.Page -> K.AccessLevel -> ActM ()) -> ActM ()
+-- | The page of the request, when the user can write it (checked again by
+-- "Kiwi.Write"), as its file is now (see 'findFreshPage'); 404 when the user
+-- can not read it, 403 when they can not write it
+withWritablePage :: K.SourceName -> T.Text -> (K.Page -> ActM ()) -> ActM ()
 withWritablePage source uid run = do
   pM <- findFreshPage (source, uid)
   db <- getDB
   loginM <- askLogin
   case pM of
     Just p | Just level <- Auth.pageAccessLevel db loginM p ->
-      if level >= K.AccessWrite then run p level
+      if level >= K.AccessWrite then run p
       else failWith Net.status403 $ "the account can not write the page " <> Url.pageRefText (source, uid)
     _ -> failWith Net.status404 $ "no page " <> Url.pageRefText (source, uid)
 
@@ -507,11 +507,10 @@ withIfMatch run = do
 -- message of the request, if any, then answers with what the change tells,
 -- or the failure
 writeChange :: K.Page -> Edit.Change a -> ((T.Text, a) -> ActM ()) -> ActM ()
-writeChange p change done = do
+writeChange p change done = withAccount $ \login -> do
   ss <- askState
-  user <- askUser
   messageM <- queryParamMaybe "message"
-  r <- liftIO $ Write.updatePage ss user messageM p change
+  r <- liftIO $ Write.updatePage ss login messageM (K.pageUID p) change
   either writeFailed done r
 
 -- | PUT /api/page-meta/SOURCE/UID: replaces the header of a page by the
@@ -520,9 +519,9 @@ writeChange p change done = do
 -- keys that the user can not change keep their value (see 'Edit.metaChange'),
 -- and are listed in the answer. The body of the page is kept as written.
 apiPutPageMeta :: K.SourceName -> T.Text -> ActM ()
-apiPutPageMeta source uid = withWritablePage source uid $ \p level ->
+apiPutPageMeta source uid = withWritablePage source uid $ \p ->
   withBodyText $ \sent -> withIfMatch $ \hash ->
-    writeChange p (Edit.metaChange level hash sent) $ \(text, ignored) ->
+    writeChange p (Edit.metaChange hash sent) $ \(text, ignored) ->
       saved "saved" (source, uid) (Edit.textHash $ fst $ Edit.splitFile text)
         [ "ignored keys (not allowed): " <> T.intercalate ", " ignored | not (null ignored) ]
 
@@ -530,7 +529,7 @@ apiPutPageMeta source uid = withWritablePage source uid $ \p level ->
 -- of the request, when the body of its file still has the hash of If-Match
 -- (412 otherwise, 428 without it). The header is kept as written.
 apiPutPageBody :: K.SourceName -> T.Text -> ActM ()
-apiPutPageBody source uid = withWritablePage source uid $ \p _ ->
+apiPutPageBody source uid = withWritablePage source uid $ \p ->
   withBodyText $ \sent -> withIfMatch $ \hash ->
     writeChange p (Edit.bodyText hash sent) $ \(text, ()) ->
       saved "saved" (source, uid) (Edit.textHash $ snd $ Edit.splitFile text) []
@@ -548,7 +547,7 @@ apiPutPageBody source uid = withWritablePage source uid $ \p _ ->
 --   answer gives, for each edit, its lines in the new body and in the body
 --   read, and the line before and the line after its new passage.
 apiPatchPageBody :: K.SourceName -> T.Text -> ActM ()
-apiPatchPageBody source uid = withWritablePage source uid $ \p _ -> do
+apiPatchPageBody source uid = withWritablePage source uid $ \p -> do
   b <- Scotty.body
   case A.decode b of
     Just (A.Object o)
@@ -631,13 +630,12 @@ apiCreatePage source = do
       | T.length meta + T.length body > maxTextLength -> failWith Net.status413 "the text is too long"
       | otherwise -> case Edit.metaText (U.lfOnly meta) of
           Left e -> failWith Net.status400 (T.pack e)
-          Right meta' -> do
+          Right meta' -> withAccount $ \login -> do
             messageM <- queryParamMaybe "message"
             ss <- askState
-            loginM <- askLogin
             admin <- Auth.isAdmin
             let body' = U.lfOnly body
-            r <- liftIO $ Write.createPage ss loginM messageM source Write.KiwiPlaced
+            r <- liftIO $ Write.createPage ss login messageM source Write.KiwiPlaced
                                    (Edit.joinFile meta' body')
             case r of
               Left f -> writeFailed f
@@ -667,10 +665,9 @@ apiMetadata = withBodyText $ \script -> do
   case MS.parseScript script of
     Left err -> failWith Net.status400 (T.pack err)
     Right [] -> failWith Net.status400 "the script has no command"
-    Right cmds -> do
+    Right cmds -> withAccount $ \login -> do
       ss <- askState
-      loginM <- askLogin
-      r <- liftIO $ Write.runMetaScript ss loginM messageM check cmds
+      r <- liftIO $ Write.runMetaScript ss login messageM check cmds
       case r of
         Left f -> writeFailed f
         Right done -> answer $ T.unlines $ Write.metaScriptResult check done

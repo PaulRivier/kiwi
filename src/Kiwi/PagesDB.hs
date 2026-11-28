@@ -92,7 +92,7 @@ updatePagesDB logger' contentDir' db = do
           configured = maybe False scReadOnly $ sourceConfig (sourcesConfig db) source
       repo <- if configured then return False else Git.isRepositoryRoot dir
       unless (configured || repo) $ logger' L.Warn $ T.concat
-        [ "source ", source, " : its folder is not the top of a git repository, read-only" ]
+        [ "source ", source, ": its folder is not the top of a git repository, read-only" ]
       return (source, if repo then WriteAllowed else ReadOnly)
     let writable source = M.lookup source modes == Just WriteAllowed
     fsPathsRaw <- concat <$> mapM (\d -> traverseDir d readName) sourceDirs
@@ -104,14 +104,14 @@ updatePagesDB logger' contentDir' db = do
     -- the other files (images…) are not pages
     let isPageExt p = FP.takeExtension p `elem` [".md", ".markdown"]
     forM_ (filter isPageExt ignoredPaths) $ \p -> logger' L.Debug $ T.pack $ concat $
-      if conflictCopy p then [ "file ignored, ", p, " : conflict copy of syncthing" ]
-      else [ "file ignored, ", p, " : a page file name starts with a letter or a digit"
+      if conflictCopy p then [ "file ignored, ", p, ": conflict copy of syncthing" ]
+      else [ "file ignored, ", p, ": a page file name starts with a letter or a digit"
            , ", and ends with .md or .markdown" ]
     let (servable, excluded) =
           partition (Files.servablePath . map T.pack . FP.splitDirectories . snd . sourcePath)
                     (filter (not . isPageExt) ignoredPaths)
     forM_ excluded $ \p -> logger' L.Debug $ T.pack $ concat
-      [ "file ignored, ", p, " : temporary or backup file (see the README)" ]
+      [ "file ignored, ", p, ": temporary or backup file (see the README)" ]
     (files, fileErrors) <- resolveFiles logger' writable contentDir' (sourceFiles db)
                                                  (map sourcePath servable)
     fsPathsAndMTime <- mapM addMTime fsPaths
@@ -145,7 +145,7 @@ updatePagesDB logger' contentDir' db = do
         -- a file that is not loaded has no page in the index: it is loaded
         -- again at each reload, so these are all the errors
         errors = [ loadError p (T.pack e) | (p, e) <- failed ]
-                 ++ [ loadError p (T.pack $ "unable to write the uid of the page : " ++ e)
+                 ++ [ loadError p (T.pack $ "unable to write the uid of the page: " ++ e)
                     | (p, Left e) <- M.toList written ]
     -- the links to missing pages are listed on the /doctor page, not logged:
     -- they are an issue of the content, not of the server
@@ -191,16 +191,16 @@ updatePagesDB logger' contentDir' db = do
       results <- concat <$> mapConcurrently
                    (mapM (\p -> (p,) <$> loadPage contentDir' p)) (slices paths)
       forM_ [ (p, e) | (p, Left e) <- results ] $ \(p, e) ->
-        logger' L.Warn $ T.pack $ concat ["page ignored, ", p, " : ", e]
+        logger' L.Warn $ T.pack $ concat ["page ignored, ", p, ": ", e]
       -- the lang may have been detected from the content
       forM_ [ (p, l) | (p, Right l) <- results ] $ \(p, l) -> do
         let pg = loadedPage l
-        logger' L.Debug $ T.pack $ concat ["page loaded, ", p, " : ", show (pageLang pg)]
+        logger' L.Debug $ T.pack $ concat ["page loaded, ", p, ": ", T.unpack (langName $ pageLang pg)]
         -- typos, or custom metadata not declared in kiwi.ini
         unless (null $ loadedUnknownKeys l) $ logger' L.Warn $ T.concat
-          [ "unknown metadata, ", T.pack p, " : ", T.intercalate ", " (loadedUnknownKeys l) ]
+          [ "unknown metadata, ", T.pack p, ": ", T.intercalate ", " (loadedUnknownKeys l) ]
         forM_ (loadedInvalidValues l) $ \(k, v) ->
-          logger' L.Warn $ T.concat [ "invalid metadata value, ", T.pack p, " : "
+          logger' L.Warn $ T.concat [ "invalid metadata value, ", T.pack p, ": "
                                     , k, ": ", v ]
       return ( [ l | (_, Right l) <- results ]
              , [ (p, e) | (p, Left e) <- results ] )
@@ -246,7 +246,7 @@ resolveUids logger' writable contentDir' used (l : ls) = do
     Just u | isValidUid u, not (S.member (source, u) used) -> next u Nothing
     fileUid | not (writable source) -> do
       logger' L.Debug $ T.concat
-        [ "page ignored, ", T.pack path, " : "
+        [ "page ignored, ", T.pack path, ": "
         , maybe "no uid" (\u -> "uid " <> u <> if isValidUid u then " already used" else " invalid") fileUid
         , " in a read-only source" ]
       resolveUids logger' writable contentDir' used ls
@@ -256,10 +256,10 @@ resolveUids logger' writable contentDir' used (l : ls) = do
         Just old -> do
           logger' L.Warn $ T.concat
             [ "uid ", old, if isValidUid old then " already used" else " invalid"
-            , ", ", T.pack path, " : new uid ", u ]
+            , ", ", T.pack path, ": new uid ", u ]
           return [old]
         Nothing -> do
-          logger' L.Debug $ T.concat [ "uid assigned, ", T.pack path, " : ", u ]
+          logger' L.Debug $ T.concat [ "uid assigned, ", T.pack path, ": ", u ]
           return []
       let previous = fromMaybe [] (metaPreviousUids header)
           previous' = previous ++ filter (`notElem` previous) former
@@ -294,7 +294,7 @@ writePageFiles logger' contentDir' what texts = fmap concat $
         Right () -> forM ts $ \(p, t) ->
           (p,) . first (\(e :: IOException) -> show e) <$> try (writePageFile p t)
       forM_ [ (p, e) | (p, Left e) <- results ] $ \(p, e) ->
-        logger' L.Error $ T.pack $ concat [ "unable to write the file ", p, " : ", e ]
+        logger' L.Error $ T.pack $ concat [ "unable to write the file ", p, ": ", e ]
       let ok = [ p | (p, Right ()) <- results ]
       unless (null ok) $ do
         logger' L.Info $ T.concat [ what, " ", countText (length ok) "page" ]
@@ -339,7 +339,7 @@ resolveFiles logger' writable contentDir' previous files = do
                              [ x | x@(_, path, new) <- assigned, path /= new ]
       full (source, _) path = sourceDir contentDir' source FP.</> path
   forM_ leftOut $ \(k, path, _) -> logger' L.Debug $ T.pack $ concat
-    [ "file ignored, ", full k path, " : no uid, or a uid used, in a read-only source" ]
+    [ "file ignored, ", full k path, ": no uid, or a uid used, in a read-only source" ]
   results <- fmap concat $
     forM (M.toList $ groupMap [ (fst k, x) | x@(k, _, _) <- renames ]) $
       \(source, rs) -> do
@@ -356,7 +356,7 @@ resolveFiles logger' writable contentDir' previous files = do
                                       try (D.renamePath (full k path) target)
           case r of
             Left e -> logger' L.Error $ T.pack $ concat
-                        [ "unable to rename the file ", full k path, " : ", e ]
+                        [ "unable to rename the file ", full k path, ": ", e ]
             Right () -> logger' L.Debug $ T.concat [ "uid assigned, ", T.pack (full k new) ]
           return (k, path, new, r)
         let ok = [ (k, path, new) | (k, path, new, Right ()) <- results ]
@@ -367,7 +367,7 @@ resolveFiles logger' writable contentDir' previous files = do
         return results
   let failed = S.fromList $ [ k | (k, _, _, Left _) <- results ] ++ [ k | (k, _, _) <- leftOut ]
   return ( M.fromList [ (k, new) | (k, _, new) <- assigned, not (S.member k failed) ]
-         , [ (fst k, path, T.pack $ "unable to rename the file to give it a uid : " ++ e)
+         , [ (fst k, path, T.pack $ "unable to rename the file to give it a uid: " ++ e)
            | (k, path, _, Left e) <- results ] )
   where
     nameUid path = T.pack <$> Files.fileUid (FP.takeFileName path)

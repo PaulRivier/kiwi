@@ -113,27 +113,30 @@ data SaveFailure = SaveConflict         -- ^ the file changed since its edition
                  | SaveFailed String    -- ^ error of the server
   deriving (Eq, Show)
 
--- | A change of a page file, from the custom metadata of the config and the
--- file (its bytes and its text): the text to write, with what the change
--- tells (the keys that are ignored, see 'editedHeader'; the lines of the new
--- passages, see 'applyEdits'), or why it can not be made
-type Change a = [CustomMetaConfig] -> (BS.ByteString, T.Text) ->
+-- | A change of a page file, from the right of the account on the page
+-- (given by 'Kiwi.Write.updatePage', as it is under the lock of the
+-- writes), the custom metadata of the config and the file (its bytes and its
+-- text): the text to write, with what the change tells (the keys that are
+-- ignored, see 'editedHeader'; the lines of the new passages, see
+-- 'applyEdits'), or why it can not be made
+type Change a = AccessLevel -> [CustomMetaConfig] -> (BS.ByteString, T.Text) ->
                 Either SaveFailure (T.Text, a)
 
--- | The header and the body sent by the browser editor, with this right
--- (see 'metaChange' and 'bodyText'), for the header and the body read with
--- these hashes: neither must have changed since
-editorChange :: AccessLevel -> T.Text -> T.Text -> T.Text -> T.Text -> Change [T.Text]
-editorChange level metaHash bodyHash meta body cmc file@(_, fileText) = do
+-- | The header and the body sent by the browser editor (see 'metaChange'
+-- and 'bodyText'), for the header and the body read with these hashes:
+-- neither must have changed since
+editorChange :: T.Text -> T.Text -> T.Text -> T.Text -> Change [T.Text]
+editorChange metaHash bodyHash meta body level cmc file@(_, fileText) = do
   when (textHash (snd $ splitFile fileText) /= bodyHash) $ Left SaveConflict
-  (text, ignored) <- metaChange level metaHash meta cmc file
+  (text, ignored) <- metaChange metaHash meta level cmc file
   return (joinFile (fst $ splitFile text) (withLineEnd body), ignored)
 
--- | The header sent by an editor with this right (see 'metaText' and
--- 'editedHeader'), for the header read with this hash (see 'textHash'): the
--- header must not have changed since. The body is kept as written.
-metaChange :: AccessLevel -> T.Text -> T.Text -> Change [T.Text]
-metaChange level hash sent cmc (_, fileText) = do
+-- | The header sent by an editor (see 'metaText' and 'editedHeader': the
+-- keys that the right of the account does not change are kept), for the
+-- header read with this hash (see 'textHash'): the header must not have
+-- changed since. The body is kept as written.
+metaChange :: T.Text -> T.Text -> Change [T.Text]
+metaChange hash sent level cmc (_, fileText) = do
   let (rawHeader, body) = splitFile fileText
   when (textHash rawHeader /= hash) $ Left SaveConflict
   first SaveInvalid $ do
@@ -145,7 +148,7 @@ metaChange level hash sent cmc (_, fileText) = do
 
 -- | A change of the body of a page file: the header is kept as written
 bodyChange :: (T.Text -> Either SaveFailure (T.Text, a)) -> Change a
-bodyChange change _ (_, fileText) = do
+bodyChange change _ _ (_, fileText) = do
   let (header, body) = splitFile fileText
   (body', r) <- change body
   return (joinFile header body', r)
@@ -312,12 +315,13 @@ linesChange hash edits = bodyChange $ \body -> do
   first SaveInvalid $ applyLineEdits edits body
 
 -- | Text of a page file to save, by this change of the file (its bytes and
--- text, read in the content folder at this path), with what the change
--- tells: the page of the new text must load. The uid of the page can not change.
-checkSave :: FilePath -> PagesDB -> Change a -> FilePath -> (BS.ByteString, T.Text) ->
+-- text, read in the content folder at this path) with this right, with what
+-- the change tells: the page of the new text must load. The uid of the page
+-- can not change.
+checkSave :: FilePath -> PagesDB -> AccessLevel -> Change a -> FilePath -> (BS.ByteString, T.Text) ->
              Either SaveFailure (T.Text, a)
-checkSave contentDir' db change path file = do
-  (text, r) <- change (customMetaConfig db) file
+checkSave contentDir' db level change path file = do
+  (text, r) <- change level (customMetaConfig db) file
   first SaveInvalid $ checkPageText contentDir' db path text
   return (text, r)
 

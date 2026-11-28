@@ -132,7 +132,7 @@ searchText query lang terms missing fields total results = T.unlines $ header : 
     shown = length results
     header = T.concat $
       [ countText total "page", " for ", query
-      , " (", T.toLower (tshow lang), ")" ]
+      , " (", langName lang, ")" ]
       ++ [ ", best first" | total > 1 ]
       ++ [ T.concat [ ", ", tshow shown
                     , " shown (limit): use more precise words or filters, or raise limit" ]

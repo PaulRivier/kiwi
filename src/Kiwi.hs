@@ -134,7 +134,7 @@ loadServerConfig logLevel cfp = do
     Just cfgText -> do
       case Conf.parseConfig cfgText of
         Left e -> do
-          logError $ "error while reading config file " ++ cfp ++ " : " ++ e
+          logError $ "error while reading config file " ++ cfp ++ ": " ++ e
           let kd = FP.takeDirectory cfp
           logError $ "a clean config is written to "
                      ++ FP.combine kd "kiwi.ini.default" ++ " to help you fix it"
@@ -179,7 +179,7 @@ initKiwiDir d = do
       putStrLn $ unlines ["Kiwi directory created at " ++ r,
                           "You should now do the following steps :",
                           " - check kiwi.ini file",
-                          " - start wiki with command : kiwi serve " ++ FP.combine r "kiwi.ini"]
+                          " - start wiki with command: kiwi serve " ++ FP.combine r "kiwi.ini"]
 
     dirs r = map (FP.combine r) ["content", "content/my"]
       

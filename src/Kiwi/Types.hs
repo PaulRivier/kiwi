@@ -50,7 +50,8 @@ module Kiwi.Types
   , showLangSetting
   , parseBool
   , readCustomValue
-  , showCustomValue
+  , showValue
+  , showBool
   , langCode
   , langName
   , LangSetting(..)
@@ -499,15 +500,21 @@ readCustomValue t v = case t of
   CmtBool -> KeyBool <$> parseBool v
 
 
--- | Text of a custom metadata value, read back by 'readCustomValue'
-showCustomValue :: DocIndexKey -> T.Text
-showCustomValue k = case k of
+-- | Text of a value of the header (a custom field, a lang…), as written in a
+-- header, read back by 'readCustomValue': the only form of a value shown to
+-- the users and the agents, and in the URLs
+showValue :: DocIndexKey -> T.Text
+showValue k = case k of
   KeyText t        -> t
   KeyInt i         -> T.pack (show i)
   KeyDay d         -> T.pack $ Time.formatTime Time.defaultTimeLocale "%Y-%m-%d" d
-  KeyBool b        -> if b then "yes" else "no"
+  KeyBool b        -> showBool b
   KeyLang l        -> langName l
   KeyPairText (a, b) -> a <> ":" <> b
+
+-- | A boolean as written in a header: yes or no (read back by 'parseBool')
+showBool :: Bool -> T.Text
+showBool b = if b then "yes" else "no"
 
 -- | Text of a lang setting, read back by 'parseLangSetting'
 showLangSetting :: LangSetting -> T.Text

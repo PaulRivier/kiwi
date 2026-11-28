@@ -135,12 +135,12 @@ apiSpec = do
       r <- get (tokenOf "bob") "/api/facets"
       liftIO $ T.lines (body r) `shouldBe`
         [ "source s: 2 pages", "tags (pages):", "  a (1)", "  a > b (1)", "  c (2)"
-        , "lang: English (2)", "zone (text; the area): north (1)" ]
+        , "lang: english (2)", "zone (text; the area): north (1)" ]
       -- narrowed by the filters of /api/pages
       tagged <- get (tokenOf "bob") "/api/facets?tag=c&tag=a"
       liftIO $ T.lines (body tagged) `shouldBe`
         [ "source s: 1 page", "tags (pages):", "  a (1)", "  a > b (1)", "  c (1)"
-        , "lang: English (1)" ]
+        , "lang: english (1)" ]
       zoned <- get (tokenOf "bob") "/api/facets?m.zone=north"
       liftIO $ take 1 (T.lines $ body zoned) `shouldBe` ["source s: 1 page"]
       none <- get (tokenOf "bob") "/api/facets?tag=nope"

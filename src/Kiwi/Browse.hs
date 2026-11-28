@@ -11,7 +11,6 @@ module Kiwi.Browse
   , removeFromReq
   , browseUrl
   , decodeReq
-  , showKeyLabel
   ) where
 
 import           Control.Monad (foldM)
@@ -20,12 +19,10 @@ import qualified Data.Map.Strict as M
 import           Data.Maybe (isJust)
 import qualified Data.Set as S
 import qualified Data.Text as T
-import qualified Data.Time as Time
 
 import           Kiwi.Tags (tagToSegments, segmentsToTag)
 import           Kiwi.Types
 import           Kiwi.Url (contextParams, renderParams)
-import           Kiwi.Utils (tshow)
 import qualified Utils.DocIndex as DI
 
 
@@ -102,12 +99,8 @@ browseUrl ctx r = T.append "/browse" $ renderParams $
     fieldParam FieldLang = Just "lang"
     fieldParam (FieldCustom n) = Just $ T.append "m." n
     fieldParam _ = Nothing
-    keyParam (KeyText t) = Just t
-    keyParam (KeyInt i) = Just $ tshow i
-    keyParam (KeyDay d) = Just $ T.pack $ Time.showGregorian d
-    keyParam (KeyBool b) = Just $ if b then "true" else "false"
-    keyParam (KeyLang l) = Just $ T.toLower $ tshow l
-    keyParam _ = Nothing
+    keyParam (KeyPairText _) = Nothing
+    keyParam k = Just $ showValue k
 
 -- | Decode the parameters of a browse URL (see 'BrowseAllReq'). Custom
 -- fields must be in the config, and their keys are read according to its
@@ -139,12 +132,3 @@ decodeReq cmcs = foldM addParam M.empty
     -- the keys of custom fields are read as in the pages (see
     -- 'readCustomValue'), an empty one is invalid
     nonEmpty f t = if T.null t then Nothing else f t
-
-showKeyLabel :: DocIndexKey -> T.Text
-showKeyLabel k = case k of
-  KeyText t -> t
-  KeyInt i -> tshow i
-  KeyDay d -> tshow d
-  KeyBool b -> tshow b
-  KeyLang l -> tshow l
-  KeyPairText p -> tshow p

@@ -132,7 +132,7 @@ editorLayout target meta body line vocabulary files = do
   vctx <- getViewCtx
   let loc = ctxLocales vctx
       title = case target of
-        EditPage p _ _ _ -> K.loc_Editing loc <> " : " <> K.pageTitle p
+        EditPage p _ _ _ -> K.loc_Editing loc <> K.loc_Colon loc <> " " <> K.pageTitle p
         NewPage source _ -> K.loc_NewPageIn loc <> " " <> source
   return $ renderText $
     layout vctx { ctxEditor = True } title NoActions Nothing $
@@ -501,7 +501,7 @@ pageView loc ctx findPage p canWrite doc backlinks related keywords = div_ [clas
                                                       (K.FieldCustom $ K.cmdName cmd) ] $
             toHtml $ K.cmdName cmd
           dd_ $ sequence_ $ intersperse " "
-            [ link (Browse.showKeyLabel k, browseLink (K.FieldCustom $ K.cmdName cmd) k)
+            [ link (K.showValue k, browseLink (K.FieldCustom $ K.cmdName cmd) k)
             | k <- K.cmdKeys cmd ]
   div_ ([class_ "document", pageLang] ++
         if canWrite then [ data_ "edit-url" (Url.editUrl $ K.pageUID p)
@@ -564,7 +564,7 @@ editorView loc target meta body line vocabulary files =
          actionAlerts loc) $ do
     h1_ [class_ "page-title"] $ case target of
       EditPage p _ _ _ -> do
-        span_ [class_ "editing"] $ toHtml (K.loc_Editing loc) <> " : "
+        span_ [class_ "editing"] $ toHtml (K.loc_Editing loc <> K.loc_Colon loc) <> " "
         toHtml (K.pageTitle p)
       NewPage _ _ -> do
         span_ [class_ "editing"] $ toHtml (K.loc_NewPageIn loc) <> " "
@@ -676,10 +676,10 @@ renderDeletePage df = do
   loc <- getLocales
   let p = dfPage df
       (source, pId) = K.pageUID p
-  renderView (K.loc_Deleting loc <> " : " <> K.pageTitle p) NoActions Nothing $
+  renderView (K.loc_Deleting loc <> K.loc_Colon loc <> " " <> K.pageTitle p) NoActions Nothing $
     form_ [class_ "delete-page", method_ "post", action_ "/delete-page"] $ do
       h1_ [class_ "page-title"] $ do
-        span_ [class_ "editing"] $ toHtml (K.loc_Deleting loc) <> " : "
+        span_ [class_ "editing"] $ toHtml (K.loc_Deleting loc <> K.loc_Colon loc) <> " "
         a_ [href_ (Url.pageUrl p)] $ toHtml (K.pageTitle p)
       forM_ (dfError df) $ \e -> p_ [class_ "delete-error"] $ toHtml e
       forM_ (dfPath df) $ \path -> p_ [class_ "delete-path"] $ code_ $ toHtml $ source <> "/" <> T.pack path
@@ -723,7 +723,7 @@ browseView loc ctx toggles switch menu filters listing pages = div_ [class_ "tag
         li_ $ a_ [href_ target, title_ (K.loc_RemoveFilter loc)] $ case label of
           Nothing -> toHtml (fieldName loc f) <> " ×"
           Just l  -> do
-            unless (f == K.FieldTag) $ toHtml (fieldName loc f) <> " : "
+            unless (f == K.FieldTag) $ toHtml (fieldName loc f <> K.loc_Colon loc) <> " "
             toHtml l <> " ×"
   unless (null tags) $
     div_ [class_ "tags-selection"] $

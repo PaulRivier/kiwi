@@ -66,7 +66,7 @@ configParser = do
     editor'  <- fieldDefOf "editor" parseEditor Nothing
     lang'  <- fieldDefOf "ui-lang" K.parseUILang K.UI_English
     toc' <- fieldDefOf "toc" K.parseTocSetting K.TocOn
-    secureCookie' <- fieldFlagDef "secure-cookie" False
+    secureCookie' <- fieldDefOf "secure-cookie" (flagOr False "secure-cookie") False
     -- without it (or empty), no guide of the user
     agentGuide' <- fieldMbOf "agent-guide" string
     maxUploadSize' <- fieldDefOf "max-upload-size" megabytes 20
@@ -139,16 +139,13 @@ relatingWeight t = case T.strip t of
     Right (w, rest) | T.null rest, w >= 0 -> Right w
     _ -> Left $ "invalid relating value " ++ show s ++ ", expected a weight (a number, 0 or more)"
 
--- | A yes/no value (true/false too, any case), or this default when empty
+-- | A boolean, as in the headers (see 'K.parseBool': yes, true, 1, no,
+-- false, 0, any case), or this default when empty
 flagOr :: Bool -> String -> T.Text -> Either String Bool
-flagOr def key t = case T.toLower (T.strip t) of
-  ""      -> Right def
-  "yes"   -> Right True
-  "true"  -> Right True
-  "no"    -> Right False
-  "false" -> Right False
-  _       -> Left $ "invalid " ++ key ++ " value " ++ show (T.strip t)
-                    ++ ", allowed values: yes, no"
+flagOr def key t
+  | T.null (T.strip t) = Right def
+  | otherwise = maybe (Left $ "invalid " ++ key ++ " value " ++ show (T.strip t) ++ ", allowed values: yes, no")
+                      Right (K.parseBool t)
 
 -- | The file of the guide of the user for the agents, if any: its path in
 -- the config, relative to the folder of the config file (given), or absolute

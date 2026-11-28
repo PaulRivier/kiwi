@@ -7,6 +7,7 @@ module Kiwi.Request
     withLogin
   , withContext
   , ifAdmin
+  , withAccount
     -- * Pages
   , getRestrictedDB
   , hasArchives
@@ -113,6 +114,11 @@ ifAdmin :: ActM () -> ActM ()
 ifAdmin run = withLogin $ do
   admin <- Auth.isAdmin
   if admin then run else serveForbidden
+
+-- | Runs the action with the account of the request (see 'withLogin'), else
+-- 401 (see 'serveForbidden'): the writes need one (see "Kiwi.Write")
+withAccount :: (K.Login -> ActM ()) -> ActM ()
+withAccount run = askLogin >>= maybe serveForbidden run
 
 -- | The pages the user can read, archived or not according to the context
 getRestrictedDB :: ActM K.PagesDB

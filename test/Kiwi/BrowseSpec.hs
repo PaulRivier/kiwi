@@ -48,16 +48,17 @@ browseReqSpec = do
                      , (FieldTag, [KeyText "maison>produits"])
                      , (FieldSource, [KeyText "a-p"])
                      , (FieldCustom "date", [KeyDay (Time.fromGregorian 2020 2 9)]) ])
-      `shouldBe` "/browse?source=a-p&tag=maison%3Eproduits&m.date=2020-02-09&m.done=false"
+      `shouldBe` "/browse?source=a-p&tag=maison%3Eproduits&m.date=2020-02-09&m.done=no"
 
   it "keeps the archive mode of the context in browse URLs, not its sources" $
     Browse.browseUrl (Context (S.fromList ["x"]) True) (req [(FieldTag, [KeyText "t"])])
       `shouldBe` "/browse?tag=t&archive=yes"
 
   it "reads the keys of custom fields as in the pages" $
-    -- the booleans of the URLs made by kiwi are true and false
-    map decodeUrl ["/browse?m.done=yes", "/browse?m.done=1", "/browse?m.done=True"]
-      `shouldBe` replicate 3 (decodeUrl "/browse?m.done=true")
+    -- the booleans of the URLs made by kiwi are yes and no, as in the
+    -- headers; those of the former URLs (true) are still read
+    map decodeUrl ["/browse?m.done=true", "/browse?m.done=1", "/browse?m.done=True"]
+      `shouldBe` replicate 3 (decodeUrl "/browse?m.done=yes")
 
   it "refuses unknown parameters and invalid values" $ do
     mapM_ (\url -> decodeUrl url `shouldSatisfy` isLeft)
@@ -112,4 +113,3 @@ browseReqSpec = do
       `shouldBe` req [(FieldTag, [KeyText "b"]), (FieldSource, [KeyText "s"])]
     Browse.removeFromReq r (FieldSource, KeyText "s")
       `shouldBe` req [(FieldTag, [KeyText "a", KeyText "b"])]
-

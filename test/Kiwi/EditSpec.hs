@@ -10,6 +10,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Encoding as TLE
+import qualified Data.Time as Time
 import qualified Network.HTTP.Types as Net
 import qualified Network.HTTP.Types.URI as URI
 import qualified Network.Wai as Wai
@@ -20,6 +21,7 @@ import           Test.Hspec
 
 import           Kiwi.Edit
 import           Kiwi.Types
+import qualified Kiwi.Write as Write
 import           TestUtils
 
 editSpec :: Spec
@@ -30,7 +32,7 @@ editSpec = do
   let -- the hashes of the header and of the body of a file
       hashes t = let (h, b) = splitFile t in (textHash h, textHash b)
       saveBy level meta b = let (mh, bh) = hashes file
-                            in editorChange level mh bh meta b [] (TE.encodeUtf8 file, file)
+                            in editorChange mh bh meta b level [] (TE.encodeUtf8 file, file)
 
   it "hides the access to the editors with the write right, and the uid to all" $ do
     editorMeta [] AccessWrite file `shouldBe` Right "title: T\ntags: a\narchive: no\n"
@@ -50,7 +52,7 @@ editSpec = do
       `shouldBe` Left (SaveInvalid "invalid metadata header, line 1")
     -- the header and the body must both be those read
     let (mh, bh) = hashes file
-        change m b = editorChange AccessWrite m b "title: New" "Bye" [] (TE.encodeUtf8 file, file)
+        change m b = editorChange m b "title: New" "Bye" AccessWrite [] (TE.encodeUtf8 file, file)
     change "0000" bh `shouldBe` Left SaveConflict
     change mh "0000" `shouldBe` Left SaveConflict
 
@@ -66,15 +68,15 @@ editSpec = do
     metaText "\n\ntitle: T\ntags: a\n\n \n" `shouldBe` Right "title: T\ntags: a"
     metaText "title: T\n\ntags: a\n" `shouldSatisfy` either (const True) (const False)
     let hashOf = textHash . fst . splitFile
-        change level h sent = metaChange level h sent [] (TE.encodeUtf8 file, file)
+        change level h sent = metaChange h sent level [] (TE.encodeUtf8 file, file)
     -- the body as written, the protected keys kept
     change AccessWrite (hashOf file) "title: New\naccess: public\n"
       `shouldBe` Right ("title: New\nuid: x\nprevious-uids: old\naccess: fam:w, public\n\nHello", ["access"])
     change AccessWrite "0000" "title: New\n" `shouldBe` Left SaveConflict
-    bodyText (textHash "Hello") "Bye" [] (TE.encodeUtf8 file, file)
+    bodyText (textHash "Hello") "Bye" AccessWrite [] (TE.encodeUtf8 file, file)
       `shouldBe` Right ("title: T\nuid: x\nprevious-uids: old\ntags: a\naccess: fam:w, public\n\
                         \archive: no\n\nBye\n", ())
-    bodyText (textHash "Bye") "Bye" [] (TE.encodeUtf8 file, file) `shouldBe` Left SaveConflict
+    bodyText (textHash "Bye") "Bye" AccessWrite [] (TE.encodeUtf8 file, file) `shouldBe` Left SaveConflict
 
   it "edits lines by their numbers in the version read, in one pass" $ do
     let six = "1\n2\n3\n4\n5\n6\n"
@@ -115,16 +117,16 @@ editSpec = do
     applyLineEdits [MoveAfter 2 3 3] six `shouldSatisfy` failsWith "would not move"
     applyLineEdits [InsertAfter 2 ""] six `shouldSatisfy` failsWith "the new text is empty"
     -- with the hash of the body read, the header kept
-    linesChange (textHash "Hello") [InsertAfter 1 "World"] [] (TE.encodeUtf8 file, file)
+    linesChange (textHash "Hello") [InsertAfter 1 "World"] AccessWrite [] (TE.encodeUtf8 file, file)
       `shouldBe` Right ( "title: T\nuid: x\nprevious-uids: old\ntags: a\naccess: fam:w, public\n\
                          \archive: no\n\nHello\nWorld\n", [LineResult (2, 2) (1, 1)] )
-    linesChange "0000" [InsertAfter 1 "World"] [] (TE.encodeUtf8 file, file) `shouldBe` Left SaveConflict
+    linesChange "0000" [InsertAfter 1 "World"] AccessWrite [] (TE.encodeUtf8 file, file) `shouldBe` Left SaveConflict
 
   it "checks a page to save: same file, valid text" $ do
     let db = mkPagesDB [mkPage ("src", "other") [] [] False 1, mkPage ("src", "x") [] [] False 1]
         bytes = TE.encodeUtf8 file
         (mh, bh) = hashes file
-        check m meta' = checkSave "/k/content" db (editorChange AccessAdmin m bh meta' "Bye")
+        check m meta' = checkSave "/k/content" db AccessAdmin (editorChange m bh meta' "Bye")
                           "/k/content/src/p.md" (bytes, file)
     check mh "title: New"
       `shouldBe` Right ("title: New\nuid: x\nprevious-uids: old\n\nBye\n", [])
@@ -290,6 +292,18 @@ editSpec = do
           git (repoOf cd) ["add", "."]
           git (repoOf cd) ["commit", "-q", "-m", "init"]
           WT.runSession (test cd) app
+
+  it "checks the right of the account itself, under the lock (Write.updatePage)" $ withGit $
+    withKiwiState [] pages $ \cd ss _ -> do
+      now <- Time.getCurrentTime
+      written <- T.pack <$> readFile (cd FP.</> "s" FP.</> "p.md")
+      let change = bodyText (textHash $ snd $ splitFile written) "Bye"
+          update who = Write.updatePage ss (Login who ["friends"] now) Nothing
+      update "joe" ("s", "p") change
+        `shouldReturn` Left (SaveForbidden "the account can not write this page")
+      update "joe" ("s", "gone") change `shouldReturn` Left SaveConflict
+      saved <- Write.updatePage ss (Login "bob" ["family"] now) Nothing ("s", "p") change
+      fmap fst saved `shouldBe` Right "title: Page\nuid: p\naccess: family:w, friends, public\n\nBye\n"
 
   it "commits a saved page in its git repository" $ onRepo [] $ \cd -> do
     _ <- login "bob"

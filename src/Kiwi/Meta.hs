@@ -284,7 +284,7 @@ writeHeader cmc m = T.unlines $ concat
                       map writeAccess (L.sortOn (\(g, l) -> (Down l, g)) $ fromMaybe [] access)
                       ++ invalid]
   , orOther "lang" (showLangSetting <$> metaLang m)
-  , orOther "archive" ((\b -> if b then "yes" else "no") <$> metaArchive m)
+  , orOther "archive" (showBool <$> metaArchive m)
   , concatMap custom cmc
   , [ field k v | (k, vs) <- M.toList (metaOther m), k `notElem` knownKeys cmc, v <- vs ]
   ]
@@ -298,7 +298,7 @@ writeHeader cmc m = T.unlines $ concat
       Nothing -> map (field k) (other k)
     custom c =
       let n = cmcName c
-          values = [ escapeChars "," (showCustomValue v)
+          values = [ escapeChars "," (showValue v)
                    | cmd <- metaCustom m, cmdName cmd == n, v <- cmdKeys cmd ]
           invalid = map (escapeChars ",") (other n)
       in if any ((== n) . cmdName) (metaCustom m) || not (null invalid)

@@ -80,7 +80,7 @@ import qualified Kiwi.Tags as Tags
 import qualified Kiwi.Url as Url
 import           Kiwi.Order (keyOrder, segOrder, textOrder)
 import           Kiwi.Request
-import           Kiwi.Utils (getDB, asksK, tshow, askState, askLogin, askUser, askContext)
+import           Kiwi.Utils (getDB, asksK, tshow, askState, askLogin, askContext)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
 import qualified Utils.DocIndex.Restricted as RDI
@@ -107,7 +107,7 @@ servePage pgId = do
 orRenderError :: FP.FilePath -> Either String PD.Pandoc -> ActM PD.Pandoc
 orRenderError _ (Right doc) = return doc
 orRenderError path (Left e) = do
-  logMsg L.Warn $ T.pack $ concat ["unable to render ", path, " : ", e]
+  logMsg L.Warn $ T.pack $ concat ["unable to render ", path, ": ", e]
   return $ PD.Pandoc mempty [PD.Para [PD.Str "Unable to render this page."]]
 
 
@@ -196,14 +196,13 @@ serveMetaScript = ifAdmin $ do
   script <- U.lfOnly <$> formParam "script"
   action <- formParam "action"
   let check = action /= ("apply" :: T.Text)
-  withEditRequest script $ do
+  withEditRequest script $ withAccount $ \login -> do
     ss <- askState
-    loginM <- askLogin
     result <- case MS.parseScript script of
       Left err -> return $ Left (T.pack err)
       Right [] -> return $ Left "the script has no command"
       Right cmds -> do
-        r <- liftIO $ Write.runMetaScript ss loginM Nothing check cmds
+        r <- liftIO $ Write.runMetaScript ss login Nothing check cmds
         return $ either (Left . Edit.saveFailureText) (Right . Write.metaScriptResult check) r
     editorPage script (Just result)
 
@@ -248,9 +247,9 @@ metadataPage db = do
     keyLabel K.FieldTag (K.KeyText t) = case reverse (Tags.tagToSegments t) of
       seg : _ -> seg
       []      -> t
-    keyLabel _ k = Browse.showKeyLabel k
+    keyLabel _ k = K.showValue k
     keyCopy K.FieldTag (K.KeyText t) = Tags.prettyTag t
-    keyCopy _ k = Browse.showKeyLabel k
+    keyCopy _ k = K.showValue k
     -- texts without case nor accents, tags segment by segment (the raw
     -- segment breaks ties, so that a tag is followed by its sub-tags), the
     -- other keys (numbers, dates...) in their natural order
@@ -395,7 +394,7 @@ metaIndex db ctx req =
     nextStepLabel f k = keyLabel f k
 
     keyLabel K.FieldTag (K.KeyText tag) = Tags.prettyTag tag
-    keyLabel _ k = Browse.showKeyLabel k
+    keyLabel _ k = K.showValue k
 
     relevantFields idx cmcs =
       let cardinal = RDI.cardinal idx
@@ -485,7 +484,7 @@ serveEditPage (cmd, args) pgId = do
         r <- try $ Proc.spawnProcess cmd (args ++ [K.pageAbsoluteFSPath p]) >>= Proc.waitForProcess
         case r of
           Left e -> editorFailed $ show (e :: IOException)
-          Right (ExitFailure c) -> editorFailed $ cmd ++ " : exit code " ++ show c
+          Right (ExitFailure c) -> editorFailed $ cmd ++ ": exit code " ++ show c
           Right ExitSuccess -> pure ()
       html "ok"
       
@@ -546,7 +545,7 @@ metaVocabulary source admin = do
   loginM <- askLogin
   let idx = RDI.narrow (K.pagesIndex db) $
               DI.And [U.qOnly K.FieldSource source, Auth.readableAnyArchiveQuery loginM]
-      values f = map Browse.showKeyLabel $ sortOn keyOrder $ RDI.getFieldKeys idx f
+      values f = map K.showValue $ sortOn keyOrder $ RDI.getFieldKeys idx f
       tags = map Tags.prettyTag $ sortOn (map segOrder . Tags.tagToSegments)
                [ t | K.KeyText t <- RDI.getFieldKeys idx K.FieldTag ]
       langs = sortOn textOrder $ "auto" : concat [ [n, "auto/" <> n]
@@ -616,10 +615,9 @@ deleteForm p hash errorM message filesToo = do
 -- with the reason (409 when the page or its files changed meanwhile)
 serveDeleteRequest :: K.PageUID -> T.Text -> Maybe T.Text -> Bool -> [T.Text] -> ActM ()
 serveDeleteRequest uid hash messageM filesToo fileUids = withDeletablePage uid $ \p ->
-  withEditRequest "" $ do
+  withEditRequest "" $ withAccount $ \login -> do
     ss <- askState
-    loginM <- askLogin
-    result <- liftIO $ Write.deletePage ss loginM messageM uid hash (if filesToo then fileUids else [])
+    result <- liftIO $ Write.deletePage ss login messageM uid hash (if filesToo then fileUids else [])
     case result of
       Right () -> do
         status Net.status303
@@ -663,11 +661,9 @@ withEditRequest text run = do
 -- of the commit.
 serveSavePage :: K.PageUID -> (T.Text, T.Text) -> (T.Text, T.Text) -> Maybe T.Text -> ActM ()
 serveSavePage uid (meta, metaHash) (body, bodyHash) messageM =
-  withEditablePage uid $ \p level -> withEditRequest (meta <> body) $ do
+  withEditablePage uid $ \_ _ -> withEditRequest (meta <> body) $ withAccount $ \login -> do
   ss <- askState
-  user <- askUser
-  result <- liftIO $ Write.updatePage ss user messageM p
-              (Edit.editorChange level metaHash bodyHash meta body)
+  result <- liftIO $ Write.updatePage ss login messageM uid (Edit.editorChange metaHash bodyHash meta body)
   case result of
     Right (_, ignored) -> do
       unless (null ignored) $
@@ -698,12 +694,18 @@ withCreatableSource source run = do
 -- new page), INBOX (the folder of the page is chosen when it is saved, and
 -- the files that it links follow it, see 'Write.createPage'), when the user
 -- can create a page there (see 'withCreatableSource')
-withFileFolder :: K.SourceName -> Maybe T.Text -> (FP.FilePath -> ActM ()) -> ActM ()
-withFileFolder source pageM run = case pageM of
-  Just pId -> withEditablePage (source, pId) $ \p _ -> do
-    cd <- asksK K.contentDir
-    run $ FP.takeDirectory $ U.pageInSource cd p
-  Nothing -> withCreatableSource source $ run Write.inboxFolder
+withFileFolder :: K.SourceName -> Maybe T.Text -> (K.Login -> Write.FilePlace -> FP.FilePath -> ActM ())
+               -> ActM ()
+withFileFolder source pageM run = allowed $ withAccount $ \login -> do
+  db <- getDB
+  cd <- asksK K.contentDir
+  either saveFailed (run login place) (Write.filesFolder cd db login place)
+  where
+    place = maybe (Write.InboxFiles source) (\pId -> Write.PageFiles (source, pId)) pageM
+    -- the answers to the users that can not send files from this editor
+    allowed go = case pageM of
+      Just pId -> withEditablePage (source, pId) $ \_ _ -> go
+      Nothing -> withCreatableSource source go
 
 -- | Adds a file sent by the editor of a page (its uid; none for a new page)
 -- to the folder of the page (see 'withFileFolder', 'Write.addFile'), under
@@ -712,7 +714,7 @@ withFileFolder source pageM run = case pageM of
 -- the text that the editor inserts to link it ('V.insertFileLink'); 400 for
 -- a name that kiwi does not serve (a page…, see 'Files.uploadName').
 serveNewFile :: K.SourceName -> Maybe T.Text -> T.Text -> ActM ()
-serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withEditRequest "" $
+serveNewFile source pageM sentName = withFileFolder source pageM $ \login place dir -> withEditRequest "" $
   case Files.uploadName sentName of
     Nothing -> failWith Net.status400 "invalid file name"
     Just name -> do
@@ -731,8 +733,7 @@ serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withE
           Nothing -> tooLarge
           Just tmp -> do
             ss <- askState
-            user <- askUser
-            result <- liftIO $ Write.addFile ss user source dir name tmp
+            result <- liftIO $ Write.addFile ss login place name tmp
             case result of
               Right (uid, rel) -> Scotty.json $ A.object
                 [ "uid" A..= uid
@@ -744,10 +745,9 @@ serveNewFile source pageM sentName = withFileFolder source pageM $ \dir -> withE
 -- sent (see 'serveNewFile'), when no page links it (see 'Write.deleteFile';
 -- 409 otherwise), with the right to send files from this editor
 serveDeleteFile :: K.SourceName -> T.Text -> Maybe T.Text -> ActM ()
-serveDeleteFile source uid pageM = withFileFolder source pageM $ \_ -> withEditRequest "" $ do
+serveDeleteFile source uid pageM = withFileFolder source pageM $ \login place _ -> withEditRequest "" $ do
   ss <- askState
-  user <- askUser
-  result <- liftIO $ Write.deleteFile ss user source uid
+  result <- liftIO $ Write.deleteFile ss login place uid
   either saveFailed (const $ answer "") result
 
 -- | The sources where the user can create a page, each one a link to its
@@ -792,13 +792,12 @@ serveCreatePage source folderM nameM messageM meta body =
     Left e -> failWith Net.status400 (T.pack e)
     Right (_, header) | maybe True (T.null . T.strip) (K.metaTitle header) ->
       failWith Net.status400 "a new page needs a title"
-    Right (meta', _) -> do
+    Right (meta', _) -> withAccount $ \login -> do
       ss <- askState
-      loginM <- askLogin
       admin <- Auth.isAdmin
       let placement = if admin || isJust folderM || isJust nameM
                         then Write.AdminPlaced folderM nameM else Write.KiwiPlaced
-      result <- liftIO $ Write.createPage ss loginM messageM source placement (Edit.joinFile meta' body)
+      result <- liftIO $ Write.createPage ss login messageM source placement (Edit.joinFile meta' body)
       case result of
         Right (uid, _) -> answer $ Url.pageUIDUrl uid
         Left f -> saveFailed f

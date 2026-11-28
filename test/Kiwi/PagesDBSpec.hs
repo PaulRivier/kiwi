@@ -209,7 +209,7 @@ pagesDBSpec = do
       readFile (pageFile cd "a.md") `shouldReturn` T.unpack (T.concat
         ["title: A\nuid: ", new, "\nprevious-uids: old, a\n\nkiwiword\n"])
       warnings msgs `shouldBe` [ T.concat [ "uid a already used, ", T.pack (pageFile cd "a.md")
-                                          , " : new uid ", new ] ]
+                                          , ": new uid ", new ] ]
       (db', msgs') <- reloadDB cd db
       dbIds db' `shouldReturn` sort ["a", new]
       warnings msgs' `shouldBe` []
@@ -268,7 +268,7 @@ pagesDBSpec = do
       dbSources db `shouldBe` M.fromList [ ("conf", ReadOnly), ("nogit", ReadOnly)
                                          , ("s", WriteAllowed) ]
       warnings msgs `shouldBe`
-        [ "source nogit : its folder is not the top of a git repository, read-only" ]
+        [ "source nogit: its folder is not the top of a git repository, read-only" ]
       -- the pages with a uid are loaded
       length (RDI.documentsList $ pagesIndex db) `shouldBe` 3
 
@@ -289,7 +289,7 @@ pagesDBSpec = do
       M.toList (sourceFiles db) `shouldBe` [(("ro", "ABCDEFGH12"), "copy__ABCDEFGH12.png")]
       -- nothing on the doctor page, nothing written
       loadErrors db `shouldBe` []
-      warnings msgs `shouldBe` [ "source ro : its folder is not the top of a git repository, read-only" ]
+      warnings msgs `shouldBe` [ "source ro: its folder is not the top of a git repository, read-only" ]
       forM_ files $ \(name, c) -> readFile (ro name) `shouldReturn` c
       D.listDirectory (cd FP.</> "ro") >>= (`shouldMatchList` map fst files)
 
@@ -301,7 +301,7 @@ pagesDBSpec = do
       new `shouldSatisfy` isDrawn
       fmap pagePreviousUids (dbPageOf db $ pageFile cd "a.md") `shouldBe` Just ["x/y"]
       warnings msgs `shouldBe` [ T.concat [ "uid x/y invalid, ", T.pack (pageFile cd "a.md")
-                                          , " : new uid ", new ] ]
+                                          , ": new uid ", new ] ]
 
   it "does not load a page whose uid can not be written, until it can" $
     withContentDir $ \cd -> do
@@ -369,10 +369,10 @@ pagesDBSpec = do
       -- only a page file whose name is refused is logged (in debug)
       [ m | (L.Debug, m) <- msgs, T.isPrefixOf "file ignored, " m ]
         `shouldBe` [ T.pack $ "file ignored, " ++ pageFile cd "-draft.md" ++
-                     " : a page file name starts with a letter or a digit, and ends with \
+                     ": a page file name starts with a letter or a digit, and ends with \
                      \.md or .markdown"
                    , T.pack $ "file ignored, " ++ pageFile cd "page.md~" ++
-                     " : temporary or backup file (see the README)" ]
+                     ": temporary or backup file (see the README)" ]
       -- the other files get a uid
       M.keys (sourceFiles db) `shouldSatisfy` ((== 1) . length)
 
@@ -445,7 +445,7 @@ pagesDBSpec = do
       (db, msgs) <- loadDB cd
       dbIds db `shouldReturn` ["a"]
       loadErrors db `shouldBe`
-        [ ("s", "sub/bad.md", "unable to load the page : invalid metadata header, line 1") ]
+        [ ("s", "sub/bad.md", "unable to load the page: invalid metadata header, line 1") ]
       length (warnings msgs) `shouldBe` 1
       -- the same errors at each reload, without any change
       (db', _) <- reloadDB cd db

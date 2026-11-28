@@ -22,6 +22,22 @@
   the top of the source); those that the page links (and no other page)
   follow it into its folder when it is created.
 - The README explains how Kiwi chooses the folder, and its four values.
+- The values of the metadata are written everywhere as in the headers:
+  `english` (no longer `English`) on `/metadata`, `/browse` and in
+  `/api/facets`, `yes` and `no` (no longer `True` and `False`) for the
+  `bool` fields, their copy button and the URLs of `/browse`
+  (`m.done=yes`; `true` and `false` are still read).
+- `secure-cookie` reads the same values as the other yes/no keys of
+  `kiwi.ini` (`yes`, `true`, `1`, `no`, `false`, `0`, any case);
+  `read-only` and `new-page-auto-location` also accept `1` and `0`.
+- The English interface writes `Editing: TITLE` (no space before the
+  colon, as the French one keeps its own); the logs and the messages of
+  `/doctor` write `PATH: reason`.
+- The commits of Kiwi write `1 page` and `1 file` in the singular.
+- `page=` of `/api/pages` reads `SOURCE/UID` as the MCP tools do (cut at
+  the first `/`): `a/b/c` is refused (400).
+- Every write checks again, when it is made, that the account may write
+  (a right changed meanwhile gives 403).
 
 ## v0.4.7.0 - 2026-11-27
 

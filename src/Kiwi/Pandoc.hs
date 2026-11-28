@@ -325,10 +325,10 @@ loadPageIO fullPath source md cmc scM = do
   -- evaluated by the caller thread, so that pages are parsed concurrently
   -- (see 'Kiwi.PagesDB.updatePagesDB')
   evaluate $ case fileE of
-    Left (e :: IOException) -> Left $ "unable to read file : " ++ ioeGetErrorString e
+    Left (e :: IOException) -> Left $ "unable to read file: " ++ ioeGetErrorString e
     Right (bytes, mt) -> case TE.decodeUtf8' bytes of
-     Left e -> Left $ "not a valid UTF-8 file : " ++ show e
-     Right c -> first ("unable to load the page : " ++) $ pageFromText fullPath mt c source md cmc scM
+     Left e -> Left $ "not a valid UTF-8 file: " ++ show e
+     Right c -> first ("unable to load the page: " ++) $ pageFromText fullPath mt c source md cmc scM
 
 -- | The page of a text (header and content) at this path of a source, with
 -- this modification time, over the defaults of the config and of the
