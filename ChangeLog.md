@@ -1,6 +1,6 @@
 # ChangeLog for Kiwi
 
-## Unreleased
+## v0.4.8.0 - 2026-12-05
 
 - **MCP 2026-07-28**: Kiwi serves the stateless version of the protocol
   (`server/discover`, the version in `_meta` of each request, the headers
