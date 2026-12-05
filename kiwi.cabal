@@ -50,6 +50,7 @@ library
     , aeson
     , base >=4.7 && <5
     , base16-bytestring
+    , base64-bytestring
     , bytestring
     , case-insensitive
     , commonmark

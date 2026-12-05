@@ -647,19 +647,18 @@ apiMetadata = withBodyText $ \script -> do
 -- | POST /mcp: a message of the Model Context Protocol (see "Kiwi.Mcp"),
 -- its tools calling the API in memory (the application given), with the
 -- token of the request. 403 for the Origin of another host (DNS rebinding),
--- 400 for a version of the protocol that is not known (a client of a newer
--- version then falls back to initialize), 202 without answer (a
--- notification).
+-- 400 as text for a legacy request with an unknown version of the protocol
+-- (a client of a newer version then falls back to initialize), 202 without
+-- answer (a notification), else the JSON answer with its status.
 serveMcp :: Wai.Application -> ActM ()
 serveMcp app = do
   same <- sameOrigin
-  versionM <- Scotty.header "MCP-Protocol-Version"
-  case versionM of
-    _ | not same -> failWith Net.status403 "forbidden origin"
-    Just v | TL.toStrict v `notElem` Mcp.protocolVersions ->
-      failWith Net.status400 $ "unsupported protocol version: " <> TL.toStrict v
-    _ -> withBodyText $ \msg -> do
+  if not same then failWith Net.status403 "forbidden origin" else
+    withBodyText $ \msg -> do
       req <- Scotty.request
-      answer' <- liftIO $
-        Mcp.handleMessage (Mcp.appBackend app req) (BL.fromStrict $ TE.encodeUtf8 msg)
-      maybe (status Net.status202) Scotty.json answer'
+      answer' <- liftIO $ Mcp.handleMessage (Mcp.appBackend app req) (Wai.requestHeaders req)
+                                            (BL.fromStrict $ TE.encodeUtf8 msg)
+      case answer' of
+        Mcp.NoAnswer -> status Net.status202
+        Mcp.UnknownVersion v -> failWith Net.status400 $ "unsupported protocol version: " <> v
+        Mcp.JsonAnswer st v -> status st >> Scotty.json v

@@ -6,13 +6,29 @@
 -- translates.
 --
 -- The protocol: JSON-RPC 2.0, one message by POST, the answer in JSON
--- (neither SSE nor session). Requests answered: initialize (with short
--- instructions, see 'instructions': the agent reads the guide with the tool
--- guide), ping, tools/list, tools/call; the notifications are ignored.
+-- (neither SSE nor session); the notifications are ignored. Two protocols
+-- on the same endpoint:
+--
+-- * legacy ('legacyVersions'): the client opens with initialize (with short
+--   instructions, see 'instructions': the agent reads the guide with the
+--   tool guide), then ping, tools/list, tools/call;
+-- * stateless (2026-07-28, 'modernVersions'): no initialize, each request
+--   carries its version in params._meta, and its version, method and tool
+--   name in headers too (checked: see 'modernRequest'); server/discover,
+--   tools/list, tools/call, each result with resultType, the errors with an
+--   HTTP status.
+--
+-- A request is stateless when params._meta has the key of the version or
+-- when the header MCP-Protocol-Version is a stateless version. A legacy
+-- request whose header gives an unknown version gets a 400 as text, which
+-- makes a client that tried the stateless protocol first fall back to
+-- initialize: the errors of the stateless protocol (-32020, -32022) are
+-- never given to a legacy request, since the clients take them as the sign
+-- of a stateless server.
 module Kiwi.Mcp
   ( handleMessage
+  , McpAnswer (..)
   , appBackend
-  , protocolVersions
   , instructions     -- exported for tests
   , Backend        -- exported for tests
   , ApiRequest (..)  -- exported for tests
@@ -23,6 +39,8 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as AT
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.CaseInsensitive as CI
 import           Data.Foldable (toList)
@@ -72,65 +90,181 @@ appBackend app mcpReq ar = do
          , [ (TE.decodeUtf8Lenient (CI.foldedCase k), TE.decodeUtf8Lenient v) | (k, v) <- headers ]
          , TE.decodeUtf8Lenient (BL.toStrict body) )
 
--- | Answer of a message (none for a notification or a response)
-handleMessage :: Backend -> BL.ByteString -> IO (Maybe A.Value)
-handleMessage backend msg = case A.decode msg of
-  Nothing -> return $ Just $ rpcError A.Null (-32700) "parse error"
+-- | The answer to a message
+data McpAnswer
+  = NoAnswer                      -- ^ a notification or a response of the client (202)
+  | JsonAnswer Net.Status A.Value -- ^ a JSON-RPC answer and its HTTP status
+  | UnknownVersion T.Text         -- ^ a legacy request with the header of an unknown version (400 as text)
+  deriving (Eq, Show)
+
+-- | Answer of a message, given the headers of its request
+handleMessage :: Backend -> Net.RequestHeaders -> BL.ByteString -> IO McpAnswer
+handleMessage backend headers msg = case decoded of
+  _ | Just v <- versionHeader, not modern, v `notElem` legacyVersions -> return $ UnknownVersion v
+  Nothing -> return $ ok $ rpcError A.Null (-32700) "parse error"
   Just (A.Object o) -> case (KM.lookup "method" o, KM.lookup "id" o) of
     (Just (A.String method), Just rid) -> do
       let params = fromMaybe (A.object []) (KM.lookup "params" o)
-      r <- request backend method params
-      return $ Just $ either (\(c, m) -> rpcError rid c m) (rpcResult rid) r
+      if modern
+        then uncurry JsonAnswer <$> modernRequest backend headers rid method params
+        else ok . either (\(c, m) -> rpcError rid c m) (rpcResult rid) <$> request backend method params
     -- notifications, and responses of the client
-    _ -> return Nothing
+    _ -> return NoAnswer
   -- a batch (an array) too: there are none since the version 2025-06-18
-  Just _ -> return $ Just $ rpcError A.Null (-32600) "invalid request"
+  Just _ -> return $ ok $ rpcError A.Null (-32600) "invalid request"
+  where
+    decoded = A.decode msg :: Maybe A.Value
+    ok = JsonAnswer Net.status200
+    versionHeader = TE.decodeUtf8Lenient <$> lookup "MCP-Protocol-Version" headers
+    modern = maybe False (`elem` modernVersions) versionHeader || case metaVersion of
+      Nothing -> False
+      Just A.Null -> False
+      Just _ -> True
+    metaVersion = do
+      A.Object o <- decoded
+      A.Object params <- KM.lookup "params" o
+      A.Object meta <- KM.lookup "_meta" params
+      KM.lookup protocolVersionKey meta
 
 rpcResult :: A.Value -> A.Value -> A.Value
 rpcResult rid result = A.object ["jsonrpc" .= ("2.0" :: T.Text), "id" .= rid, "result" .= result]
 
 rpcError :: A.Value -> Int -> T.Text -> A.Value
-rpcError rid code message =
-  A.object [ "jsonrpc" .= ("2.0" :: T.Text), "id" .= rid
-           , "error" .= A.object ["code" .= code, "message" .= message] ]
+rpcError rid code message = rpcErrorWith rid code message []
 
--- | Versions of the protocol known by this server, the latest first: the
+-- | An error with more fields (data)
+rpcErrorWith :: A.Value -> Int -> T.Text -> [AT.Pair] -> A.Value
+rpcErrorWith rid code message more =
+  A.object [ "jsonrpc" .= ("2.0" :: T.Text), "id" .= rid
+           , "error" .= A.object (["code" .= code, "message" .= message] ++ more) ]
+
+-- | Versions of the legacy protocol (initialize), the latest first: the
 -- version asked by the client when known, else the latest one
-protocolVersions :: [T.Text]
-protocolVersions = [latestVersion, "2025-03-26", "2024-11-05"]
+legacyVersions :: [T.Text]
+legacyVersions = [latestVersion, "2025-06-18", "2025-03-26", "2024-11-05"]
 
 latestVersion :: T.Text
-latestVersion = "2025-06-18"
+latestVersion = "2025-11-25"
 
--- | Result of a request, or the code and message of its error
+-- | Versions of the stateless protocol
+modernVersions :: [T.Text]
+modernVersions = ["2026-07-28"]
+
+-- | Every version, the stateless ones first
+supportedVersions :: [T.Text]
+supportedVersions = modernVersions ++ legacyVersions
+
+-- | The key of _meta that gives the version of a stateless request, and
+-- the other one it requires
+protocolVersionKey, clientCapabilitiesKey :: AK.Key
+protocolVersionKey = "io.modelcontextprotocol/protocolVersion"
+clientCapabilitiesKey = "io.modelcontextprotocol/clientCapabilities"
+
+serverInfo :: A.Value
+serverInfo = A.object ["name" .= ("kiwi" :: T.Text), "version" .= showVersion version]
+
+-- | How long a client may keep server/discover and tools/list: two hours,
+-- since they change only with a new version of kiwi
+cacheTtlMs :: Int
+cacheTtlMs = 7200000
+
+-- | The caching fields of server/discover and tools/list: private, since
+-- the list is behind a token and a public cache may be shared between
+-- tokens
+cacheFields :: [AT.Pair]
+cacheFields = ["ttlMs" .= cacheTtlMs, "cacheScope" .= ("private" :: T.Text)]
+
+-- | A request of the stateless protocol: its _meta (-32602), version
+-- (-32022) and headers (-32020) checked, in this order, then served; each
+-- result with resultType; each answer with its HTTP status (the errors of
+-- tools/call at 200, as in the legacy protocol)
+modernRequest :: Backend -> Net.RequestHeaders -> A.Value -> T.Text -> A.Value -> IO (Net.Status, A.Value)
+modernRequest backend headers rid method params = case (meta protocolVersionKey, meta clientCapabilitiesKey) of
+  (Just (A.String asked), Just (A.Object _))
+    | asked `notElem` modernVersions ->
+        return (Net.status400, rpcErrorWith rid (-32022) "Unsupported protocol version"
+                                 ["data" .= A.object ["supported" .= supportedVersions, "requested" .= asked]])
+    | Left e <- checkHeaders headers asked method toolName -> return $ failure Net.status400 (-32020) e
+    | otherwise -> case method of
+        "server/discover" -> return $ complete $ A.object $
+          [ "supportedVersions" .= supportedVersions
+          , "capabilities" .= A.object ["tools" .= A.object []]
+          , "instructions" .= instructions
+          , "_meta" .= A.object ["io.modelcontextprotocol/serverInfo" .= serverInfo] ] ++ cacheFields
+        "tools/list" -> return $ complete $ A.object $ ("tools" .= map toolJson tools) : cacheFields
+        "tools/call" -> either (\(c, m) -> failure Net.status200 c m) complete <$> callTool backend params
+        _ -> return $ failure Net.status404 (-32601) ("unknown method: " <> method)
+  _ -> return $ failure Net.status400 (-32602) $
+         "_meta requires " <> AK.toText protocolVersionKey <> " and " <> AK.toText clientCapabilitiesKey
+  where
+    meta k = do
+      A.Object o <- Just params
+      A.Object m <- KM.lookup "_meta" o
+      KM.lookup k m
+    toolName = case params of
+      A.Object o | method == "tools/call", Just (A.String n) <- KM.lookup "name" o -> Just n
+      _ -> Nothing
+    failure st code message = (st, rpcError rid code message)
+    complete result = (Net.status200, rpcResult rid (withResultType result))
+    withResultType (A.Object o) = A.Object (KM.insert "resultType" "complete" o)
+    withResultType v = v
+
+-- | The headers that a stateless request must carry, equal to its body:
+-- the version, the method, and the name of the tool for tools/call; the
+-- error of the first one missing or different
+checkHeaders :: Net.RequestHeaders -> T.Text -> T.Text -> Maybe T.Text -> Either T.Text ()
+checkHeaders headers v method name =
+  mapM_ check [("MCP-Protocol-Version", Just v), ("Mcp-Method", Just method), ("Mcp-Name", name)]
+  where
+    check (_, Nothing) = Right ()
+    check (h, Just value) = case lookup (CI.mk $ TE.encodeUtf8 h) headers of
+      Nothing -> Left $ "Header mismatch: " <> h <> " header is missing"
+      Just sent
+        | headerValue sent == Just value -> Right ()
+        | otherwise -> Left $ T.concat [ "Header mismatch: ", h, " header value '", TE.decodeUtf8Lenient sent
+                                       , "' does not match body value '", value, "'" ]
+
+-- | The value of a header, decoded when it is written =?base64?…?= (the
+-- standard base64 of its UTF-8)
+headerValue :: BS.ByteString -> Maybe T.Text
+headerValue sent = case BS.stripPrefix "=?base64?" sent >>= BS.stripSuffix "?=" of
+  Nothing -> utf8 sent
+  Just encoded -> either (const Nothing) utf8 (B64.decode encoded)
+  where utf8 = either (const Nothing) Just . TE.decodeUtf8'
+
+-- | Result of a request of the legacy protocol, or the code and message
+-- of its error
 request :: Backend -> T.Text -> A.Value -> IO (Either (Int, T.Text) A.Value)
 request backend method params = case method of
   "initialize" -> do
     let asked = AT.parseMaybe (A.withObject "params" (.: "protocolVersion")) params
         v = case asked of
-              Just a | a `elem` protocolVersions -> a
+              Just a | a `elem` legacyVersions -> a
               _ -> latestVersion
     return $ Right $ A.object
       [ "protocolVersion" .= v
       , "capabilities" .= A.object ["tools" .= A.object []]
-      , "serverInfo" .= A.object [ "name" .= ("kiwi" :: T.Text)
-                                 , "version" .= showVersion version ]
+      , "serverInfo" .= serverInfo
       , "instructions" .= instructions ]
   "ping" -> return $ Right $ A.object []
   "tools/list" -> return $ Right $ A.object ["tools" .= map toolJson tools]
-  "tools/call" -> case AT.parseMaybe callParser params of
-    Nothing -> return $ Left (-32602, "invalid tools/call parameters")
-    Just (name, args) -> case lookup name [ (toolName t, t) | t <- tools ] of
-      Nothing -> return $ Left (-32602, "unknown tool: " <> name)
-      Just t -> case toolRequest t args of
-        Left err -> return $ Right $ toolResult True err
-        Right req -> do
-          (st, headers, body) <- backend req
-          let ok = st >= 200 && st < 300
-          return $ Right $ toolResult (not ok) $
-            if ok then toolOutput t headers body
-            else T.concat [ "error ", tshow st, ": ", body ]
+  "tools/call" -> callTool backend params
   _ -> return $ Left (-32601, "unknown method: " <> method)
+
+-- | tools/call, the same in both protocols
+callTool :: Backend -> A.Value -> IO (Either (Int, T.Text) A.Value)
+callTool backend params = case AT.parseMaybe callParser params of
+  Nothing -> return $ Left (-32602, "invalid tools/call parameters")
+  Just (name, args) -> case lookup name [ (toolName t, t) | t <- tools ] of
+    Nothing -> return $ Left (-32602, "unknown tool: " <> name)
+    Just t -> case toolRequest t args of
+      Left err -> return $ Right $ toolResult True err
+      Right req -> do
+        (st, headers, body) <- backend req
+        let ok = st >= 200 && st < 300
+        return $ Right $ toolResult (not ok) $
+          if ok then toolOutput t headers body
+          else T.concat [ "error ", tshow st, ": ", body ]
   where
     callParser = A.withObject "params" $ \o ->
       (,) <$> o .: "name" <*> (fromMaybe KM.empty <$> o .:? "arguments")

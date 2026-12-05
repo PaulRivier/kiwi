@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **MCP 2026-07-28**: Kiwi serves the stateless version of the protocol
+  (`server/discover`, the version in `_meta` of each request, the headers
+  `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` checked, no
+  `initialize`) beside the former versions, on the same `POST /mcp`; the
+  recent agents (Claude Code since 2.1.295) use it directly instead of
+  falling back to `initialize`. The former versions answer as before, and
+  `2025-11-25` is added to them (the one answered by default to
+  `initialize`).
 - **Kiwi chooses the folder of a new page**: a page created by the API
   (and the MCP tool `create_page`) or by a non-admin in the browser goes
   to the folder of the pages of its source that look like it (the

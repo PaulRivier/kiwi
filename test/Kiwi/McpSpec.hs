@@ -5,6 +5,7 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import           Data.IORef (modifyIORef, newIORef, readIORef)
+import           Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -15,7 +16,7 @@ import qualified System.FilePath as FP
 import           Test.Hspec
 
 import qualified Kiwi.Auth as Auth
-import           Kiwi.Mcp (ApiRequest (..), handleMessage, instructions)
+import           Kiwi.Mcp (ApiRequest (..), McpAnswer (..), handleMessage, instructions)
 import           Kiwi.Types
 import           TestUtils
 
@@ -32,10 +33,28 @@ mcpSpec = do
           "/api/page-meta/s/p" -> (200, [("etag", "\"def\"")], "title: P\n")
           "/api/page-body/s/none" -> (404, [], "no page s/none")
           _ -> (200, [], "ok")
-      run msg = do
+      -- a message with headers: its answer and the requests to the API
+      runWith headers msg = do
         calls <- newIORef []
-        answers <- handleMessage (backend calls) (BLC.pack msg)
-        (,) answers . reverse <$> readIORef calls
+        a <- handleMessage (backend calls) headers (BLC.pack msg)
+        (,) a . reverse <$> readIORef calls
+      -- a legacy message without headers: its JSON answer
+      run msg = do
+        (a, calls) <- runWith [] msg
+        return (case a of
+                  JsonAnswer st v | st == Net.status200 -> Just v
+                  _ -> Nothing, calls)
+      -- a stateless message: its status and JSON answer, with the headers of
+      -- its version and method, and the ones given
+      modern method more params = do
+        let meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\
+                   \\"io.modelcontextprotocol/clientCapabilities\":{}}"
+        (a, _) <- runWith ([("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", BLC.toStrict $ BLC.pack method)] ++ more)
+                    ("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" ++ method ++ "\",\"params\":{" ++ meta ++ params ++ "}}")
+        return $ case a of
+          JsonAnswer st v -> (Net.statusCode st, v)
+          other -> error ("not a JSON answer: " ++ show other)
+      errorOf = (\a -> field "error" a >>= field "code")
 
   it "initializes with short instructions (the guide read with its tool), in the version of the client" $ do
     (Just a, _) <- run "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\
@@ -44,6 +63,101 @@ mcpSpec = do
     instructions `shouldSatisfy` T.isInfixOf "call the tool guide first"
     (result a >>= field "protocolVersion") `shouldBe` Just (A.String "2025-03-26")
     field "id" a `shouldBe` Just (A.Number 1)
+
+  it "answers initialize in 2025-11-25, the latest legacy version" $ do
+    (Just a, _) <- run "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\
+                    \\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}}"
+    (result a >>= field "protocolVersion") `shouldBe` Just (A.String "2025-11-25")
+    (Just b, _) <- run "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\
+                    \\"params\":{\"protocolVersion\":\"2099-01-01\",\"capabilities\":{}}}"
+    (result b >>= field "protocolVersion") `shouldBe` Just (A.String "2025-11-25")
+    field "resultType" (fromMaybe A.Null $ result b) `shouldBe` Nothing
+
+  it "answers a legacy request with the header of an unknown version as text, a newer client then falling back" $ do
+    (a, _) <- runWith [("MCP-Protocol-Version", "2099-01-01")] "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\"}"
+    a `shouldBe` UnknownVersion "2099-01-01"
+
+  it "discovers the server in the stateless protocol (2026-07-28)" $ do
+    (st, a) <- modern "server/discover" [] ""
+    st `shouldBe` 200
+    (result a >>= field "resultType") `shouldBe` Just (A.String "complete")
+    (result a >>= field "supportedVersions")
+      `shouldBe` Just (A.toJSON ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" :: T.Text])
+    (result a >>= field "_meta" >>= field "io.modelcontextprotocol/serverInfo" >>= field "name")
+      `shouldBe` Just (A.String "kiwi")
+    (result a >>= field "instructions") `shouldBe` Just (A.String instructions)
+    (result a >>= field "ttlMs") `shouldBe` Just (A.Number 7200000)
+    (result a >>= field "cacheScope") `shouldBe` Just (A.String "private")
+
+  it "lists and calls the tools in the stateless protocol" $ do
+    (st, l) <- modern "tools/list" [] ""
+    st `shouldBe` 200
+    (result l >>= field "resultType") `shouldBe` Just (A.String "complete")
+    (result l >>= field "cacheScope") `shouldBe` Just (A.String "private")
+    (result l >>= field "ttlMs") `shouldBe` Just (A.Number 7200000)
+    fmap length (do A.Array ts <- result l >>= field "tools"; return ts) `shouldBe` Just 13
+    (st', c) <- modern "tools/call" [("Mcp-Name", "guide")] ",\"name\":\"guide\",\"arguments\":{}"
+    st' `shouldBe` 200
+    (result c >>= field "resultType") `shouldBe` Just (A.String "complete")
+    (result c >>= field "isError") `shouldBe` Just (A.Bool False)
+    -- the name written in base64
+    (_, b) <- modern "tools/call" [("Mcp-Name", "=?base64?Z3VpZGU=?=")] ",\"name\":\"guide\",\"arguments\":{}"
+    (result b >>= field "isError") `shouldBe` Just (A.Bool False)
+    -- an unknown tool: the error of tools/call, at 200
+    (st'', u) <- modern "tools/call" [("Mcp-Name", "nope")] ",\"name\":\"nope\""
+    (st'', errorOf u) `shouldBe` (200, Just (A.Number (-32602)))
+
+  it "checks the _meta, the version and the headers of a stateless request, in this order" $ do
+    -- the header of the stateless version without _meta
+    (a, _) <- runWith [("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/list")]
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{}}}"
+    case a of
+      JsonAnswer st v -> (Net.statusCode st, errorOf v) `shouldBe` (400, Just (A.Number (-32602)))
+      other -> expectationFailure (show other)
+    -- an unknown version in _meta: the versions known, whatever the headers
+    (b, _) <- runWith [] "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\
+                         \\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\
+                         \\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    case b of
+      JsonAnswer st v -> do
+        (Net.statusCode st, errorOf v) `shouldBe` (400, Just (A.Number (-32022)))
+        (field "error" v >>= field "data" >>= field "requested") `shouldBe` Just (A.String "2099-01-01")
+        (field "error" v >>= field "data" >>= field "supported" >>= \case A.Array xs -> Just (length xs); _ -> Nothing)
+          `shouldBe` Just 5
+      other -> expectationFailure (show other)
+    -- the headers
+    let mismatch r = do
+          (st, v) <- r
+          (st, errorOf v) `shouldBe` (400, Just (A.Number (-32020)))
+          return (field "error" v >>= field "message")
+    (b', _) <- runWith [("Mcp-Method", "tools/list")]
+                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\
+                 \\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\
+                 \\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    case b' of
+      JsonAnswer st v -> do
+        (Net.statusCode st, errorOf v) `shouldBe` (400, Just (A.Number (-32020)))
+        (field "error" v >>= field "message")
+          `shouldBe` Just (A.String "Header mismatch: MCP-Protocol-Version header is missing")
+      other -> expectationFailure (show other)
+    m <- mismatch $ do
+      (a', _) <- runWith [("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", "tools/call")]
+                   "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\
+                   \\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\
+                   \\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+      case a' of
+        JsonAnswer st v -> return (Net.statusCode st, v)
+        other -> error (show other)
+    m `shouldBe` Just (A.String "Header mismatch: Mcp-Method header value 'tools/call' does not match body value 'tools/list'")
+    _ <- mismatch $ modern "tools/call" [] ",\"name\":\"guide\""
+    n <- mismatch $ modern "tools/call" [("Mcp-Name", "search")] ",\"name\":\"guide\""
+    n `shouldBe` Just (A.String "Header mismatch: Mcp-Name header value 'search' does not match body value 'guide'")
+
+  it "does not know initialize, ping nor the other methods in the stateless protocol" $ do
+    mapM_ (\method -> do
+             (st, a) <- modern method [] ""
+             (st, errorOf a) `shouldBe` (404, Just (A.Number (-32601))))
+          ["initialize", "ping", "resources/list"]
 
   it "ignores the notifications, and refuses the unknown methods" $ do
     (none, _) <- run "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
@@ -210,6 +324,30 @@ mcpSpec = do
     liftIO $ (answer e >>= isError) `shouldBe` Just (A.Bool False)
     content <- liftIO $ readFile (cd FP.</> "s" FP.</> "p.md")
     liftIO $ content `shouldSatisfy` ("Hi world" `isIn`)
+
+  it "serves the stateless protocol on POST /mcp, with the HTTP status of its errors" $ onKiwi $ \_ token -> do
+    let meta v = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" ++ v ++ "\",\
+                 \\"io.modelcontextprotocol/clientCapabilities\":{}}"
+        msg method v = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" ++ method ++ "\",\"params\":{" ++ meta v ++ "}}"
+        hs method = [("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", method)]
+    d <- post token (hs "server/discover") (msg "server/discover" "2026-07-28")
+    liftIO $ status' d `shouldBe` 200
+    liftIO $ (answer d >>= result >>= field "resultType") `shouldBe` Just (A.String "complete")
+    c <- post token (hs "tools/call" ++ [("Mcp-Name", "guide")])
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"guide\",\"arguments\":{},\
+              \\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\
+              \\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    liftIO $ fmap (T.isSuffixOf "Be kind\n") (answer c >>= toolText) `shouldBe` Just True
+    v <- post token [] (msg "server/discover" "2099-01-01")
+    liftIO $ (status' v, answer v >>= field "error" >>= field "code") `shouldBe` (400, Just (A.Number (-32022)))
+    u <- post token (hs "ping") (msg "ping" "2026-07-28")
+    liftIO $ (status' u, answer u >>= field "error" >>= field "code") `shouldBe` (404, Just (A.Number (-32601)))
+    n <- post token (hs "notifications/cancelled")
+              ("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{" ++ meta "2026-07-28" ++ "}}")
+    liftIO $ (status' n, WT.simpleBody n) `shouldBe` (202, "")
+    -- a legacy probe with the header of an unknown version: 400 as text
+    t <- post token [("MCP-Protocol-Version", "2099-01-01")] "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\"}"
+    liftIO $ (status' t, WT.simpleBody t) `shouldBe` (400, "unsupported protocol version: 2099-01-01")
 
   it "refuses no token, another origin, an unknown version, GET and DELETE" $ onKiwi $ \_ token -> do
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"

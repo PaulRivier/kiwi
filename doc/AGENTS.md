@@ -176,6 +176,13 @@ first when you talk about kiwi), so that a seldom used wiki costs
 almost nothing; it reads the guide of `/api/guide` with that tool, and
 the tools that write remind it to. Nothing runs on the side of the agent.
 
+Kiwi speaks both versions of the protocol on the same endpoint: the
+stateless version `2026-07-28` of the recent agents (no `initialize`,
+each request carries its version), and the versions that start with
+`initialize`, up to `2025-11-25`. The agent chooses. If a recent agent
+has trouble with the stateless version, Claude Code can be held to the
+former ones with `MCP_PROTOCOL_NEGOTIATION=legacy` in its environment.
+
 Claude Code (and the Code tab of Claude Desktop, which reads the same
 settings):
 
