@@ -3,7 +3,7 @@ module Kiwi (runKiwiRun) where
 import           Control.Concurrent.Async (mapConcurrently_)
 import           Control.Concurrent (myThreadId)
 import           Control.Exception (IOException, bracket_, throwTo, try)
-import           Control.Monad (forM_, unless, when)
+import           Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString as BS
 import           Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import qualified Data.List as L
@@ -70,6 +70,20 @@ runServers logLevel cfps = do
     L.mkLogger logLevel "?" L.Error $ T.pack $
       "several kiwis use the same port: " ++ L.intercalate ", " (map show dupPorts)
     exitFailure
+  -- a kiwi served by another process is not started again: its pid file
+  -- would be replaced, and its pages loaded (and written) twice (a pid
+  -- file left by a killed server may hold the id of this process, in a
+  -- container)
+  pid <- getProcessID
+  running <- fmap concat $ forM (U.nubSort $ map fst confs) $ \cfp ->
+    readPidFile (pidFilePath cfp) >>= \case
+      ServerPid p | p /= fromIntegral pid -> return [(cfp, p)]
+      _ -> return []
+  unless (null running) $ do
+    forM_ running $ \(cfp, p) -> L.mkLogger logLevel "?" L.Error $ T.pack $
+      "a kiwi server (process " ++ show p ++ ") is already running for " ++ cfp
+      ++ " (" ++ pidFilePath cfp ++ ")"
+    exitFailure
   -- the reload signal (sent by kiwi reload) reloads every kiwi of this
   -- process, once it has loaded its pages
   reloaders <- newIORef []
@@ -79,10 +93,15 @@ runServers logLevel cfps = do
   -- pid files are removed
   mainThread <- myThreadId
   _ <- Sig.installHandler Sig.sigTERM (Sig.Catch $ throwTo mainThread ExitSuccess) Nothing
-  pid <- getProcessID
   let pidFiles = U.nubSort $ map (pidFilePath . fst) confs
-  bracket_ (forM_ pidFiles $ \p -> writeFile p (show pid ++ "\n"))
-           (forM_ pidFiles U.removeQuietly)
+      pidText = show pid ++ "\n"
+      -- the pid file of another kiwi (a refused start, a server started
+      -- since) is not removed
+      removeOwn p = do
+        contentM <- U.getFileContent p
+        when (contentM == Just (T.pack pidText)) $ U.removeQuietly p
+  bracket_ (forM_ pidFiles $ \p -> writeFile p pidText)
+           (forM_ pidFiles removeOwn)
            (mapConcurrently_ (\(cfp, conf) -> kiwiServer cfp conf logLevel onReload) confs)
 
 
@@ -92,29 +111,47 @@ pidFilePath :: FP.FilePath -> FP.FilePath
 pidFilePath cfp = FP.combine (FP.takeDirectory cfp) "_pid"
 
 
+-- | What the pid file of a kiwi tells
+data PidFile
+  = NoPidFile
+  | BadPidFile          -- ^ not a process id
+  | ServerPid Int       -- ^ a kiwi server (not checked without @/proc@)
+  | OtherProcess Int    -- ^ the id of a stopped server, given to another program
+  | NoProcess Int       -- ^ a stopped server
+
+-- | Reads the pid file of a kiwi. On Linux, the process is checked to be a
+-- kiwi server: the id of a stopped server may have been given to another
+-- program.
+readPidFile :: FP.FilePath -> IO PidFile
+readPidFile pidFile = do
+  contentM <- U.getFileContent pidFile
+  case contentM of
+    Nothing -> return NoPidFile
+    Just content -> case readMaybe (T.unpack $ T.strip content) of
+      Nothing -> return BadPidFile
+      Just pid -> do
+        hasProc <- D.doesDirectoryExist "/proc/self"
+        cmdlineE <- try $ BS.readFile $ "/proc/" ++ show pid ++ "/cmdline"
+        return $ case cmdlineE of
+          Right cmdline | "serve" `elem` BS.split 0 cmdline -> ServerPid pid
+                        | otherwise -> OtherProcess pid
+          Left (_ :: IOException) | hasProc -> NoProcess pid
+                                  | otherwise -> ServerPid pid
+
+
 -- | Sends the reload signal to the server of the kiwi, found by its pid
--- file. The server reloads all its kiwis; the result is in its logs. On
--- Linux, the process is checked to be a kiwi server first: the id of a
--- stopped server may have been given to another program, that the signal
--- would stop.
+-- file. The server reloads all its kiwis; the result is in its logs.
 runReload :: FP.FilePath -> IO ()
 runReload cfp = do
   let pidFile = pidFilePath cfp
-  contentM <- U.getFileContent pidFile
-  content <- maybe (exitError $ "no kiwi server is running for " ++ cfp
-                                ++ " (" ++ pidFile ++ " does not exist)") return contentM
-  pid <- maybe (exitError $ pidFile ++ " is not a process id") return $
-         readMaybe (T.unpack $ T.strip content) :: IO Int
-  let cmdlineFile = "/proc/" ++ show pid ++ "/cmdline"
-  hasProc <- D.doesDirectoryExist "/proc/self"
-  cmdlineE <- try $ BS.readFile cmdlineFile
-  case cmdlineE of
-    Right cmdline | "serve" `elem` BS.split 0 cmdline -> return ()
-    Right _ -> exitError $ "process " ++ show pid ++ " is not a kiwi server, remove " ++ pidFile
-    Left (_ :: IOException)
-      | hasProc -> exitError $ "no kiwi server is running for " ++ cfp
-                               ++ " (no process " ++ show pid ++ "), remove " ++ pidFile
-      | otherwise -> return ()
+  pid <- readPidFile pidFile >>= \case
+    ServerPid pid -> return pid
+    NoPidFile -> exitError $ "no kiwi server is running for " ++ cfp
+                             ++ " (" ++ pidFile ++ " does not exist)"
+    BadPidFile -> exitError $ pidFile ++ " is not a process id"
+    OtherProcess pid -> exitError $ "process " ++ show pid ++ " is not a kiwi server, remove " ++ pidFile
+    NoProcess pid -> exitError $ "no kiwi server is running for " ++ cfp
+                                 ++ " (no process " ++ show pid ++ "), remove " ++ pidFile
   r <- try $ Sig.signalProcess Sig.sigHUP (fromIntegral pid)
   case r of
     Right () -> putStrLn $ "Reload requested from the kiwi server (process " ++ show pid

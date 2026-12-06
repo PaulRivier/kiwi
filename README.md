@@ -445,7 +445,8 @@ Kiwi (from a script, a git hook, a cron job...):
 It sends a signal to the server of this kiwi, found by the *_pid* file that
 `kiwi serve` writes next to *kiwi.ini*. The command does not wait for the
 reload: its result is in the logs of the server. A server running several
-kiwis reloads them all.
+kiwis reloads them all. For the same reason, `kiwi serve` refuses to start a
+kiwi whose *_pid* file names a running server.
 
 Changes to *kiwi.ini* need a restart.
 
