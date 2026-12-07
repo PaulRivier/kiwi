@@ -150,8 +150,10 @@ does not need it.
 
 `bind` is the address Kiwi listens on. With `bind: 127.0.0.1` (the value
 of a new *kiwi.ini*), only the computer running Kiwi can reach it: use it
-for a personal Kiwi, or behind a reverse proxy. Without `bind`, Kiwi
-listens on all the network interfaces.
+for a personal Kiwi, or behind a reverse proxy. A name listens on all its
+addresses (`localhost`: `127.0.0.1` and `::1`). Without `bind`, Kiwi
+listens on all the network interfaces (IPv4). Kiwi opens its addresses
+before it loads the pages: if one is in use, it stops at once.
 
 If Kiwi is served through HTTPS (behind a reverse proxy for example),
 set `secure-cookie: yes` in the `[kiwi]` section: the session cookie

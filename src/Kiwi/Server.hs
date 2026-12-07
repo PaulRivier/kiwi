@@ -1,5 +1,8 @@
 module Kiwi.Server
     ( kiwiServer
+    , Listener
+    , openListeners
+    , closeListeners
     , securityHeaders  -- exported for tests
     , initServerState  -- exported for tests
     , kiwiApp          -- exported for tests
@@ -7,20 +10,23 @@ module Kiwi.Server
     ) where
 
 
+import           Control.Concurrent.Async (mapConcurrently_)
 import           Control.Concurrent.QSem (newQSem)
 import           Control.Concurrent.MVar (newMVar, withMVar)
-import           Control.Exception (IOException, SomeException, try)
+import           Control.Exception (IOException, SomeException, bracketOnError, try)
 import           Control.Monad (mfilter, when)
 import           Control.Monad.Reader
 import           Data.IORef (newIORef, readIORef)
 import           Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as M
+import qualified Data.List as L
 import qualified Data.Text as T
+import           GHC.IO.Exception (IOException (ioe_description))
 import qualified Network.HTTP.Types as Net
+import qualified Network.Socket as S
 import qualified Network.Wai as Wai
-import           Data.String (fromString)
 import           Data.Version (showVersion)
-import           Network.Wai.Handler.Warp (setBeforeMainLoop, setHost, setPort)
+import           Network.Wai.Handler.Warp (runSettingsSocket)
 import           Network.Wai.Middleware.AddHeaders (addHeaders)
 import           Network.Wai.Middleware.Gzip (gzip, defaultGzipSettings)
 import           Network.Wai.Middleware.RequestLogger (DetailedSettings (..), OutputFormat (..),
@@ -49,12 +55,58 @@ import qualified Kiwi.Utils as U
 import           Paths_kiwi (version)
 
 
--- | Serves a kiwi. Once its pages are loaded, the action that reloads it
--- (see 'reloadKiwi') is given to the last argument, for the reload signal.
--- Each step is logged once done: start, pages loaded, listening (and the
--- keywords, see 'DB.updatePagesDB').
-kiwiServer :: FP.FilePath -> Conf.KiwiConfig -> L.LogLevel -> (IO () -> IO ()) -> IO ()
-kiwiServer cfp c logLevel onReload = do
+-- | A socket that listens, with its address
+type Listener = (S.SockAddr, S.Socket)
+
+-- | Opens the sockets of a kiwi, before its pages are loaded, so that an
+-- address in use stops kiwi before it writes anything: one by address of
+-- @bind@ (a name may give several, @localhost@: @127.0.0.1@ and @::1@),
+-- the IPv4 one of all the interfaces without it. Left: the error, the
+-- sockets already opened are closed.
+openListeners :: Conf.KiwiConfig -> IO (Either String [Listener])
+openListeners c = do
+  addrsE <- try $ S.getAddrInfo (Just hints) (Conf.bind c) (Just $ show $ Conf.port c)
+  case addrsE of
+    Left (e :: IOException) -> return $ Left $
+      "unable to find the address " ++ maybe "" show (Conf.bind c) ++ ": " ++ ioe_description e
+    Right addrs ->
+      let addrs' = L.nubBy (\a b -> S.addrAddress a == S.addrAddress b) addrs
+          -- an IPv6 address of all the interfaces would take the IPv4 ones too
+          v6Only = any ((== S.AF_INET) . S.addrFamily) addrs'
+      in openAll v6Only [] addrs'
+  where
+    hints = S.defaultHints
+      { S.addrFlags = [S.AI_PASSIVE, S.AI_NUMERICSERV, S.AI_ADDRCONFIG]
+      , S.addrSocketType = S.Stream
+        -- without bind, IPv4 only, as before (Warp's default)
+      , S.addrFamily = maybe S.AF_INET (const S.AF_UNSPEC) (Conf.bind c) }
+    openAll _ opened [] = return $ Right $ reverse opened
+    openAll v6Only opened (a : as) = do
+      r <- try $ openListener v6Only a
+      case r of
+        Right l -> openAll v6Only (l : opened) as
+        Left (e :: IOException) -> do
+          closeListeners opened
+          return $ Left $ "unable to listen on " ++ show (S.addrAddress a) ++ ": " ++ ioe_description e
+    openListener v6Only a = bracketOnError (S.openSocket a) S.close $ \sock -> do
+      S.withFdSocket sock S.setCloseOnExecIfNeeded
+      S.setSocketOption sock S.ReuseAddr 1
+      when (S.addrFamily a == S.AF_INET6 && v6Only) $ S.setSocketOption sock S.IPv6Only 1
+      S.bind sock (S.addrAddress a)
+      S.listen sock S.maxListenQueue
+      return (S.addrAddress a, sock)
+
+closeListeners :: [Listener] -> IO ()
+closeListeners = mapM_ (S.close . snd)
+
+
+-- | Serves a kiwi on its sockets (see 'openListeners'). Once its pages are
+-- loaded, the action that reloads it (see 'reloadKiwi') is given to the
+-- last argument, for the reload signal. Each step is logged once done:
+-- start, pages loaded, listening (and the keywords, see
+-- 'DB.updatePagesDB').
+kiwiServer :: FP.FilePath -> Conf.KiwiConfig -> [Listener] -> L.LogLevel -> (IO () -> IO ()) -> IO ()
+kiwiServer cfp c listeners logLevel onReload = do
   let logger' = L.mkLogger logLevel (Conf.name c)
   logger' L.Info $ T.pack $ "Kiwi " ++ showVersion version ++ " starting"
   (ss, t) <- timeIO $ initServerState cfp c logger'
@@ -66,18 +118,14 @@ kiwiServer cfp c logLevel onReload = do
     { outputFormat = DetailedWithSettings defaultDetailedSettings
         { useColors = False
         , mModifyParams = Just hidePassword } }
-  let -- no scotty startup banner
-      opts = defaultOptions { verbose = 0
-                            , settings = maybe id (setHost . fromString) (Conf.bind c) $
-                                         setPort (Conf.port c) $
-                                         setBeforeMainLoop listening (settings defaultOptions) }
-      -- once the socket is open
-      listening = logger' L.Info $ T.pack $ concat
-        [ "listening on ", maybe "port " (++ ":") (Conf.bind c), show (Conf.port c) ]
   api <- apiApp ss
-  scottyOptsT opts (runIn ss) $ do
+  app <- scottyAppT defaultOptions { verbose = 0 } (runIn ss) $ do
     when (logLevel == L.Debug) $ middleware requestLogger
     kiwiRoute ss api
+  -- the sockets were opened before the load: the requests waiting since
+  -- are now answered
+  logger' L.Info $ T.pack $ "listening on " ++ L.intercalate ", " (map (show . fst) listeners)
+  mapConcurrently_ (\(_, sock) -> runSettingsSocket (settings defaultOptions) sock app) listeners
   where
     -- the login password is never logged (nor the raw request body, which
     -- is not displayed when params are modified)

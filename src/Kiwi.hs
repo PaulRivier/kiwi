@@ -31,7 +31,7 @@ import Kiwi.CLI as CLI
 import Kiwi.ConfigFile as Conf
 import qualified Kiwi.DefaultPages as DP
 import qualified Kiwi.Log as L
-import Kiwi.Server (kiwiServer)
+import Kiwi.Server (closeListeners, kiwiServer, openListeners)
 import qualified Kiwi.Utils as U
 import Kiwi.Types
 
@@ -84,6 +84,10 @@ runServers logLevel cfps = do
       "a kiwi server (process " ++ show p ++ ") is already running for " ++ cfp
       ++ " (" ++ pidFilePath cfp ++ ")"
     exitFailure
+  -- the sockets are opened before any page is loaded: an address in use
+  -- stops kiwi before it writes anything
+  listenersE <- openAll [] confs
+  listeners <- either (const exitFailure) return listenersE
   -- the reload signal (sent by kiwi reload) reloads every kiwi of this
   -- process, once it has loaded its pages
   reloaders <- newIORef []
@@ -101,8 +105,18 @@ runServers logLevel cfps = do
         contentM <- U.getFileContent p
         when (contentM == Just (T.pack pidText)) $ U.removeQuietly p
   bracket_ (forM_ pidFiles $ \p -> writeFile p pidText)
-           (forM_ pidFiles removeOwn)
-           (mapConcurrently_ (\(cfp, conf) -> kiwiServer cfp conf logLevel onReload) confs)
+           (forM_ pidFiles removeOwn >> mapM_ closeListeners listeners)
+           (mapConcurrently_ (\((cfp, conf), ls) -> kiwiServer cfp conf ls logLevel onReload)
+                             (zip confs listeners))
+  where
+    -- the sockets of each kiwi, all or none (the error logged)
+    openAll opened [] = return $ Right $ reverse opened
+    openAll opened ((_, conf) : cs) = openListeners conf >>= \case
+      Right ls -> openAll (ls : opened) cs
+      Left e -> do
+        L.mkLogger logLevel (Conf.name conf) L.Error $ T.pack e
+        mapM_ closeListeners opened
+        return (Left e)
 
 
 -- | File with the id of the process serving the kiwi of a config file,

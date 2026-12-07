@@ -69,6 +69,7 @@ library
     , megaparsec
     , mime-types
     , mtl
+    , network
     , optparse-applicative
     , pandoc-types
     , process
