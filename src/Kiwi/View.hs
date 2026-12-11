@@ -665,10 +665,11 @@ editorView (Editor target meta body line vocabulary files) = do
       commitMessageField ""
       button_ [type_ "submit", class_ "save"] $ locText K.loc_Save
       a_ [href_ back, class_ "cancel"] $ locText K.loc_Cancel
-      case target of
-        EditPage e | epCanDelete e ->
+    case target of
+      EditPage e | epCanDelete e ->
+        div_ [class_ "editor-delete"] $
           a_ [href_ (Url.deleteUrl $ K.pageUID $ epPage e), class_ "delete-page"] $ locText K.loc_DeletePage
-        _ -> mempty
+      _ -> mempty
   where
     (isNew, (source, pId), (metaHash, bodyHash), back, action) = case target of
       EditPage e -> (False, K.pageUID (epPage e), (epMetaHash e, epBodyHash e), Url.pageUrl (epPage e), "/save-page")

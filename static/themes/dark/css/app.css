@@ -1318,6 +1318,16 @@ form.page-editor .editor-files-send {
   gap: 12px;
 }
 
+/* the button to send files, grey: secondary to the buttons of the editor */
+form.page-editor .editor-files-send button.attach-files {
+  background-color: rgba(var(--kiwi-text), 0.2);
+  color: rgb(var(--kiwi-text));
+}
+
+form.page-editor .editor-files-send button.attach-files:hover {
+  background-color: rgba(var(--kiwi-text), 0.3);
+}
+
 form.page-editor .editor-files-help {
   color: rgba(var(--kiwi-text), 0.6);
   font-size: 0.9em;
@@ -1385,14 +1395,26 @@ form.page-editor input.page-name {
   color: rgb(var(--kiwi-text));
 }
 
-/* the deletion of the page, apart from the other actions */
-.editor-actions a.delete-page {
-  margin-left: auto;
-  color: rgba(var(--kiwi-error), 0.8);
+/* the deletion of the page, on its own line below the other actions: a
+   link (to the confirmation) drawn as a button, below a rule */
+form.page-editor .editor-delete {
+  margin: 0 0 12px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(var(--kiwi-text), 0.2);
 }
 
-.editor-actions a.delete-page:hover {
-  color: rgb(var(--kiwi-error));
+form.page-editor .editor-delete a.delete-page {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 0.4em 1em;
+  border-radius: 4px;
+  background-color: rgba(var(--kiwi-error), 0.5);
+  color: white;
+  text-decoration: none;
+}
+
+form.page-editor .editor-delete a.delete-page:hover {
+  background-color: rgb(var(--kiwi-error));
 }
 
 /* the confirmation of the deletion of a page */

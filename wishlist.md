@@ -10,24 +10,6 @@ Make packages for Linux, MacOS, MSWindows
 Make a nix-based build process so that people can build fast if they
 already have most dependencies.
 
-## Servant & API
-
-Move to servant, and provide a API for queries.
-
-Depending on the best option, we can also maintain a built-in HTML
-interface for ease of use, or decide that this should be externalized
-to a HTML/JS client, implemented with ELM for instance. Smart clients
-using the API should be able to leverage the full power of content
-indexing. In the long term, I would like to have a client for Emacs.
-
-
-## Static content access control
-
-For the moment static content is public (images, files). I would like
-to move to a model where a static content access is allowed IF the
-user is allowed to see any page that link to this static content. This
-is doable, although it requires a bit of work. I like the idea.
-
 
 ## Prepare for off-memory
 
@@ -47,12 +29,3 @@ solution, like Xapian, sqlite etc. This is definitely doable, and can
 be kept as an alternative to in-memory search-engine.
 
 
-## Overall code cleaning
-
-I hacked Kiwi on my free time, and had to rush some features. Code
-could be cleaned up and documented.
-
-## Licensing
-
-I have no strong opinion about licensing matters, and I am open to
-suggestions.
