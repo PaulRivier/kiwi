@@ -12,7 +12,7 @@ loc_english, loc_french :: Locales
 
 loc_english = Locales
   { loc_Tags = "Tags"
-  , loc_TagsList = "tags"
+  , loc_TagsList = "Tags"
   , loc_FiltersList = "Filters"
   , loc_PagesList = "Pages"
   , loc_RecentPages = "Recently modified pages"
@@ -92,6 +92,7 @@ loc_english = Locales
   , loc_Access = "Access"
   , loc_Copy = "Copy"
   , loc_Archives = "Archives"
+  , loc_Sources = "Sources"
   , loc_Doctor = "Doctor"
   , loc_BrokenLinks = "Broken links"
   , loc_NoBrokenLink = "No broken link"
@@ -110,9 +111,9 @@ loc_english = Locales
 
 loc_french = Locales
   { loc_Tags = "Tags"
-  , loc_TagsList = "tags"
+  , loc_TagsList = "Tags"
   , loc_FiltersList = "Filtres"
-  , loc_PagesList = "pages"
+  , loc_PagesList = "Pages"
   , loc_RecentPages = "Pages modifiées dernièrement"
   , loc_Search = "Recherche"
   , loc_SearchResults = "résultats"
@@ -190,6 +191,7 @@ loc_french = Locales
   , loc_Access = "Accès"
   , loc_Copy = "Copier"
   , loc_Archives = "Archives"
+  , loc_Sources = "Sources"
   , loc_Doctor = "Doctor"
   , loc_BrokenLinks = "Liens cassés"
   , loc_NoBrokenLink = "Aucun lien cassé"

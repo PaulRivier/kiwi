@@ -110,6 +110,7 @@ nav.top-nav {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   background-color: rgb(var(--kiwi-bg));
   /* the content scrolls below it */
   border-bottom: 1px solid var(--kiwi-border);
@@ -209,14 +210,14 @@ footer.site-footer a:hover {
   color: rgb(var(--kiwi-text));
 }
 
+/* the account, at the end of the navigation bar */
 .layout-login {
-  position: fixed;
-  top: 20px;
-  right: 20px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  margin-left: 4px;
   color: var(--kiwi-muted);
+  white-space: nowrap;
 }
 
 .layout-login form {
@@ -294,10 +295,12 @@ nav.toc a.active {
     display: none;
   }
 
-  .layout-login {
-    position: static;
-    justify-content: flex-end;
-    padding: 8px 16px 0;
+}
+
+/* phones: the name of the account in the title of the logout button only */
+@media (max-width: 600px) {
+  .layout-login .username {
+    display: none;
   }
 }
 
@@ -406,6 +409,13 @@ ul.pages-list li a:hover {
 .search-results-page ul.results li a:hover .title {
   color: rgb(var(--kiwi-page-link));
   text-decoration: underline dotted;
+}
+
+/* the source of a result, when they come from several sources */
+.search-results-page ul.results li a .source {
+  margin-left: 0.6em;
+  color: var(--kiwi-muted);
+  font-size: 0.85em;
 }
 
 .search-results-page ul.results li a p.excerpt {
@@ -530,6 +540,46 @@ fieldset.flex legend {
   padding: 0 0.2em;
   color: rgb(var(--kiwi-text));
   font-weight: bold;
+}
+
+/* the sources of the browse page: chips, those of the context filled */
+.sources-label {
+  margin-right: 10px;
+  color: var(--kiwi-muted);
+  white-space: nowrap;
+}
+
+.tags-page .sources-selection {
+  align-items: center;
+}
+
+.tags-page .sources-selection ul.sources-list {
+  gap: 8px;
+}
+
+.tags-page .sources-selection ul.sources-list li {
+  margin: 0;
+  border: 1px solid rgba(var(--kiwi-text), 0.4);
+  border-radius: var(--kiwi-radius);
+}
+
+.tags-page .sources-selection ul.sources-list li:hover {
+  border-color: rgb(var(--kiwi-text));
+}
+
+.tags-page .sources-selection ul.sources-list li a {
+  padding: 1px 10px;
+  color: rgba(var(--kiwi-text), 0.8);
+}
+
+.tags-page .sources-selection ul.sources-list li.selected {
+  background-color: rgba(var(--kiwi-text), 0.15);
+  border-color: rgba(var(--kiwi-text), 0.6);
+}
+
+.tags-page .sources-selection ul.sources-list li.selected a {
+  padding: 1px 10px;
+  color: rgb(var(--kiwi-text));
 }
 
 /* the sources on the left, the archive mode on the right */

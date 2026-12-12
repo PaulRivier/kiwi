@@ -380,12 +380,13 @@ layout fr content = do
         script_ [src_ "/static/vendor/easymde.min.js", defer_ ""] T.empty
       link_ [rel_ "stylesheet", href_ "/static/css/app.css"]
       script_ [type_ "module", src_ "/static/js/app.js"] T.empty
+    -- the table of contents after the column: the keyboard reaches the
+    -- navigation bar first (its place is fixed by the theme)
     body_ $ do
-      loginBox
-      forM_ (frToc fr) toc
       div_ [class_ "layout"] $ do
         navigation fr
         main_ [class_ "page-content"] content
+      forM_ (frToc fr) toc
       footer
 
 
@@ -433,6 +434,7 @@ navigation fr = do
         ReloadAction -> newPage Nothing
         NoActions -> mempty
       searchForm [] (frQuery fr)
+      loginBox
 
 -- | Texts of the alerts shown by app.js when an action fails
 actionAlerts :: K.Locales -> [Attributes]
@@ -445,7 +447,8 @@ commitMessageField :: T.Text -> View ()
 commitMessageField value = do
   loc <- askLoc
   input_ $ [ type_ "text", name_ "message", class_ "commit-message", maxlength_ "2000"
-           , placeholder_ (K.loc_CommitMessage loc), title_ (K.loc_CommitMessage loc) ] ++
+           , placeholder_ (K.loc_CommitMessage loc), title_ (K.loc_CommitMessage loc)
+           , ariaLabel (K.loc_CommitMessage loc) ] ++
            [ value_ value | not (T.null value) ]
 
 -- | Data for app.js, as JSON in a script element of this id (a block of
@@ -476,17 +479,18 @@ cmLinkTo :: T.Text -> T.Text -> T.Text
 cmLinkTo text target = T.concat ["[", escapeChars "[]\\" text, "](", target, ")"]
 
 
--- | Links to the documentation, in new tabs, out of the navigation context,
--- except the archive mode of the metadata and of the doctor
+-- | Links to the metadata and the doctor, out of the navigation context
+-- except the archive mode, then to the documentation, in new tabs
 footer :: View ()
 footer = do
   loc <- askLoc
   ctx <- asks ctxContext
   let metaCtx = ctx { K.contextSources = S.empty }
-  footer_ [class_ "site-footer"] $
+  footer_ [class_ "site-footer"] $ do
     forM_ [ (K.loc_Metadata loc, Url.inContext metaCtx "/metadata")
-          , (K.loc_Doctor loc, Url.inContext metaCtx "/doctor")
-          , ("README", "/readme"), ("CommonMark", "/commonmark") ] $ \(label, target) ->
+          , (K.loc_Doctor loc, Url.inContext metaCtx "/doctor") ] $ \(label, target) ->
+      a_ [href_ target] $ toHtml label
+    forM_ [("README", "/readme"), ("CommonMark", "/commonmark") :: (T.Text, T.Text)] $ \(label, target) ->
       a_ [href_ target, target_ "_blank", rel_ "noopener"] $ toHtml label
 
 
@@ -498,7 +502,9 @@ loginBox = do
       span_ [class_ "username"] $ toHtml u
       form_ [action_ "/logout", method_ "post"] $ do
         loc <- askLoc
-        button_ [type_ "submit", class_ "icon logout", title_ (K.loc_Logout loc)] $
+        -- the account in the title too: the theme hides its name on phones
+        button_ [ type_ "submit", class_ "icon logout"
+                , title_ (K.loc_Logout loc <> " (" <> u <> ")") ] $
           icon "logout"
     Nothing -> a_ [href_ "/login", class_ "login"] $ locText K.loc_Login
 
@@ -512,7 +518,7 @@ searchForm attrs query = do
   form_ [action_ "/search", method_ "get", class_ "search"] $ do
     input_ $ [ name_ "query", type_ "search"
              , if T.null query then mempty else value_ query
-             , placeholder_ (K.loc_Search loc) ] ++ attrs
+             , placeholder_ (K.loc_Search loc), ariaLabel (K.loc_Search loc) ] ++ attrs
     forM_ (Url.contextParams ctx) $ \(n, v) -> input_ [type_ "hidden", name_ n, value_ v]
 
 
@@ -527,7 +533,7 @@ toc doc = do
         K.TocAuto -> length headings > 5
         K.TocOff  -> False
   when visible $
-    nav_ [class_ "toc", makeAttributes "aria-label" (K.loc_Contents loc)] $
+    nav_ [class_ "toc", ariaLabel (K.loc_Contents loc)] $
       tocList headings
   where
     headings = PW.query heading doc
@@ -802,7 +808,8 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
     -- archive switch
     when (length sourceToggles > 1 || isJust switch) $
       div_ [class_ "sources-selection"] $ do
-        unless (null sourceToggles) $
+        unless (null sourceToggles) $ do
+          span_ [class_ "sources-label"] $ locText K.loc_Sources
           ul_ [class_ "flex-hz sources-list"] $ mapM_ toggleItem sourceToggles
         forM_ switch $ \target ->
           a_ [ href_ target
@@ -829,7 +836,7 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
           linksList "custom-meta-list" keys
     unless (null pages) $
       div_ [class_ "results"] $
-        fieldset ("→ " <> pagesLegend) $ pagesList "pages-list" pages
+        fieldset pagesLegend $ pagesList "pages-list" pages
   where
     sourceToggles = fromMaybe [] $ lookup K.FieldSource toggles
     tags = concat [ keys | (K.FieldTag, _, keys) <- menu ]
@@ -854,6 +861,7 @@ searchView (SearchResults lang query pages more) = do
           toHtml $ T.concat [ K.loc_SearchQuery loc, " [", K.langName lang, "]"
                             , K.loc_Colon loc, " " ]
           strong_ $ toHtml query
+      severalSources = S.size (S.fromList [ fst (K.pageUID pg) | (pg, _) <- pages ]) > 1
   div_ [class_ "search-results-page"] $ do
     contextBar (S.toList $ K.contextSources ctx) mempty
     case pages of
@@ -870,6 +878,9 @@ searchView (SearchResults lang query pages more) = do
         ul_ [class_ "results"] $ forM_ pages $ \(pg, fragments) ->
           li_ $ a_ [href_ $ Url.inContext ctx $ Url.pageUrl pg] $ do
             span_ [class_ "title"] $ toHtml $ K.pageTitle pg
+            -- the source, when the results come from several ones
+            when severalSources $
+              span_ [class_ "source"] $ toHtml $ fst $ K.pageUID pg
             forM_ (K.pageSummary pg) $ \s ->
               p_ [class_ "summary", lang_ (K.langCode $ K.pageLang pg)] $ toHtml s
             unless (null fragments) $
@@ -1001,9 +1012,9 @@ loginView attempt = do
       FailedAttempt -> p_ [class_ "login-error"] $ locText K.loc_LoginFailed
       FirstAttempt -> mempty
     input_ [ name_ "username", type_ "text", placeholder_ (K.loc_Username loc)
-           , autofocus_, required_ "" ]
+           , ariaLabel (K.loc_Username loc), autocomplete_ "username", autofocus_, required_ "" ]
     input_ [ name_ "password", type_ "password", placeholder_ (K.loc_Password loc)
-           , required_ "" ]
+           , ariaLabel (K.loc_Password loc), autocomplete_ "current-password", required_ "" ]
     button_ [type_ "submit"] $ locText K.loc_Login
 
 
@@ -1060,6 +1071,10 @@ copyTextButton :: Monad m => T.Text -> T.Text -> HtmlT m ()
 copyTextButton label txt =
   button_ [type_ "button", class_ "icon copy", title_ label, data_ "copy" txt] $
     span_ [class_ "glyph"] "\x29C9"
+
+-- | Name of an element for the screen readers, when it shows no label
+ariaLabel :: T.Text -> Attributes
+ariaLabel = makeAttributes "aria-label"
 
 -- | Image of an icon link or button, described by the title of its parent
 icon :: Monad m => T.Text -> HtmlT m ()
