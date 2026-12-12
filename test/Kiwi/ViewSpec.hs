@@ -69,17 +69,17 @@ viewSpec = do
       "<fieldset class=\"flex page-meta\"><p class=\"page-summary\" lang=\"fr\">À propos &lt;de&gt; p</p></fieldset>"
     render (page "Titre") `shouldNotSatisfy` T.isInfixOf "page-meta"
 
-  it "shows the backlinks, marked, then the related pages, in one list" $ do
+  it "shows the backlinks, marked, then the related pages, in one list, with the marks of their sources" $ do
     let render backlinks related = TL.toStrict $ renderText $
           V.runView (V.anonymousCtx (Loc.locales UI_French) noContext) $ V.pageView
                      (V.PageView (page "Titre") False (PD.Pandoc mempty []) (const $ Just Nothing) backlinks related [])
     render [page "Lien"] [page "Proche"] `shouldSatisfy` T.isInfixOf
       "<fieldset class=\"flex related\"><legend>Pages connexes</legend>\
       \<ul class=\"flex-hz pages-list related\">\
-      \<li class=\"backlink\"><a href=\"/page/src/p\">\
+      \<li class=\"backlink source-0\"><a href=\"/page/src/p\">\
       \<img src=\"/static/images/backlink.svg\" class=\"backlink\" alt=\"Cette page renvoie ici\" \
       \title=\"Cette page renvoie ici\">Lien</a></li>\
-      \<li><a href=\"/page/src/p\">Proche</a></li></ul></fieldset>"
+      \<li class=\"source-0\"><a href=\"/page/src/p\">Proche</a></li></ul></fieldset>"
     render [] [page "Proche"] `shouldSatisfy` T.isInfixOf "Proche"
     render [] [] `shouldNotSatisfy` T.isInfixOf "related"
 
@@ -334,7 +334,7 @@ viewSpec = do
       found <- run $ get "/page/s/new"
       WT.simpleStatus found `shouldBe` Net.status200
 
-  it "shows the search results one by line, with the summary and an excerpt" $
+  it "shows the search results one by line, with the source, the summary and an excerpt" $
     withKiwiApp [ ("a.md", "uid: a\ntitle: Alpha\nlang: english\nsummary: About horses\n\nThe horses run in the field")
                 , ("b.md", "uid: b\ntitle: Beta\n\nA horse sleeps") ] $ WT.runSession $ do
       resp <- get "/search?query=horse"
@@ -342,6 +342,7 @@ viewSpec = do
       liftIO $ body resp `shouldSatisfy` T.isInfixOf "<h1>2 results</h1>"
       liftIO $ body resp `shouldSatisfy` T.isInfixOf
         "<li><a href=\"/page/s/a\"><span class=\"title\">Alpha</span>\
+        \<span class=\"source source-0\">s</span>\
         \<p class=\"summary\" lang=\"en\">About horses</p>\
         \<p class=\"excerpt\" lang=\"en\">The <strong>horses</strong> run in the field</p>\
         \</a></li>"

@@ -599,7 +599,9 @@ pageView :: PageView -> View ()
 pageView (PageView p canWrite doc findPage backlinks related keywords) = do
   loc <- askLoc
   ctx <- asks ctxContext
+  sources <- asks ctxSources
   let pageItem pg mark = pageAnchor pg $ mark >> toHtml (K.pageTitle pg)
+      sourceMark pg = class_ (sourceClass sources $ fst $ K.pageUID pg)
       contextReq = Browse.sourcesReq $ K.contextSources ctx
       browseLink f k = Browse.browseUrl ctx $ Browse.addToReq contextReq (f, k)
   div_ [class_ "page-view"] $ do
@@ -628,15 +630,15 @@ pageView (PageView p canWrite doc findPage backlinks related keywords) = do
                            , data_ "edit-title" (K.loc_EditBlock loc) ] else []) $
       fromHtml $ writeHtml5 findPage $ linksInContext ctx doc
     -- the backlinks, each one marked by an icon, then the related pages (see
-    -- "Kiwi.Related"), in one list
+    -- "Kiwi.Related"), in one list, each one with the mark of its source
     unless (null backlinks && null related) $
       fieldset_ [class_ "flex related"] $ do
         legend_ $ locText K.loc_RelatedPages
         ul_ [class_ "flex-hz pages-list related"] $ do
-          forM_ backlinks $ \pg -> li_ [class_ "backlink"] $ pageItem pg $
+          forM_ backlinks $ \pg -> li_ [class_ "backlink", sourceMark pg] $ pageItem pg $
             img_ [ src_ "/static/images/backlink.svg", class_ "backlink"
                  , alt_ (K.loc_Backlink loc), title_ (K.loc_Backlink loc) ]
-          forM_ related $ \pg -> li_ $ pageItem pg mempty
+          forM_ related $ \pg -> li_ [sourceMark pg] $ pageItem pg mempty
     -- the keywords (see "Kiwi.Keywords"), the best first, each one a search of
     -- the pages having it, in the lang of the page
     unless (null keywords) $
@@ -904,12 +906,12 @@ searchView :: SearchResults -> View ()
 searchView (SearchResults lang query pages more) = do
   loc <- askLoc
   ctx <- asks ctxContext
+  sources <- asks ctxSources
   let searched = unless (T.null $ T.strip query) $
         p_ [class_ "search-query"] $ do
           toHtml $ T.concat [ K.loc_SearchQuery loc, " [", K.langName lang, "]"
                             , K.loc_Colon loc, " " ]
           strong_ $ toHtml query
-      severalSources = S.size (S.fromList [ fst (K.pageUID pg) | (pg, _) <- pages ]) > 1
   div_ [class_ "search-results-page"] $ do
     contextBar (S.toList $ K.contextSources ctx) mempty
     case pages of
@@ -926,9 +928,9 @@ searchView (SearchResults lang query pages more) = do
         ul_ [class_ "results"] $ forM_ pages $ \(pg, fragments) ->
           li_ $ a_ [href_ $ Url.inContext ctx $ Url.pageUrl pg] $ do
             span_ [class_ "title"] $ toHtml $ K.pageTitle pg
-            -- the source, when the results come from several ones
-            when severalSources $
-              span_ [class_ "source"] $ toHtml $ fst $ K.pageUID pg
+            -- the source, with its mark (see 'sourceClass')
+            let source = fst $ K.pageUID pg
+            span_ [class_ "source", class_ (sourceClass sources source)] $ toHtml source
             forM_ (K.pageSummary pg) $ \s ->
               p_ [class_ "summary", lang_ (K.langCode $ K.pageLang pg)] $ toHtml s
             unless (null fragments) $

@@ -456,11 +456,16 @@ ul.pages-list li a:hover {
   text-decoration: underline dotted;
 }
 
-/* the source of a result, when they come from several sources */
+/* the source of a result, its first letter in its color (see .source-N) */
 .search-results-page ul.results li a .source {
+  display: inline-block;
   margin-left: 0.6em;
   color: var(--kiwi-muted);
   font-size: 0.85em;
+}
+
+.search-results-page ul.results li a .source::first-letter {
+  color: rgb(var(--kiwi-source));
 }
 
 .search-results-page ul.results li a p.excerpt {
@@ -602,8 +607,9 @@ fieldset.flex legend {
 }
 
 /* Marks of the sources: the color of the source (by its rank among the
-   sources of the kiwi) on the first letter of its name, and on a thin line
-   on the left of each page listed.
+   sources of the kiwi) on the first letter of its name (sources, search
+   results), and on a thin line on the left of each page listed (browse
+   page, related pages).
    Colors far from each other. */
 .source-0 { --kiwi-source: 235, 95, 85; }
 .source-1 { --kiwi-source: 240, 205, 70; }
