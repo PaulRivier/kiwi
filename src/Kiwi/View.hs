@@ -848,16 +848,15 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
         | otherwise = li_ attrs $ link (toggleLabel t, toggleTarget t)
   sources <- asks ctxSources
   let mark s = class_ (sourceClass sources s)
-      -- a mark of the source (see 'sourceClass') on each source, and on
-      -- each page when they come from several sources
-      pageMark pg | severalSources = [mark $ fst $ K.pageUID pg]
-                  | otherwise = []
+      -- a mark of the source (see 'sourceClass') on each source and on
+      -- each page
+      pageMark pg = [mark $ fst $ K.pageUID pg]
   div_ [class_ "tags-page"] $ do
-    -- toggling the only source would change nothing, but it is shown with the
-    -- archive switch
-    -- the archive mode is shown, with a link to leave it (the link to the
-    -- archives is in the footer)
-    when (length sourceToggles > 1 || archive) $
+    -- the sources of the pages, even a single one (toggling it would change
+    -- nothing, but it is the legend of the marks of the pages), and the
+    -- archive mode, with a link to leave it (the link to the archives is in
+    -- the footer)
+    unless (null sourceToggles && not archive) $
       div_ [class_ "sources-selection"] $ do
         unless (null sourceToggles) $
           ul_ [class_ "flex-hz sources-list"] $ forM_ sourceToggles $ \t ->
@@ -888,7 +887,6 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
         fieldset pagesLegend $ pagesList "pages-list" pageMark pages
   where
     sourceToggles = fromMaybe [] $ lookup K.FieldSource toggles
-    severalSources = S.size (S.fromList $ map (fst . K.pageUID) pages) > 1
     tags = concat [ keys | (K.FieldTag, _, keys) <- menu ]
     customs = [ (n, l, keys) | (K.FieldCustom n, l, keys) <- menu, not (null keys) ]
     fieldset :: T.Text -> View () -> View ()

@@ -603,7 +603,7 @@ fieldset.flex legend {
 
 /* Marks of the sources: the color of the source (by its rank among the
    sources of the kiwi) on the first letter of its name, and on a thin line
-   on the left of each page listed when they come from several sources.
+   on the left of each page listed.
    Colors far from each other. */
 .source-0 { --kiwi-source: 235, 95, 85; }
 .source-1 { --kiwi-source: 240, 205, 70; }
