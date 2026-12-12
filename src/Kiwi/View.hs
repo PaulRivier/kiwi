@@ -212,6 +212,7 @@ renderDoc title headingM doc =
     div_ [class_ "page-view"] $ do
       forM_ headingM $ h1_ [class_ "page-title"] . toHtml
       -- links of embedded documents are not relative to any source
+      tocInline doc
       div_ [class_ "document"] $ fromHtml $ writeHtml5 (const $ Just Nothing) doc
 
 -- | Key of an union field, with a link to add it to the request, or to
@@ -522,24 +523,41 @@ searchForm attrs query = do
     forM_ (Url.contextParams ctx) $ \(n, v) -> input_ [type_ "hidden", name_ n, value_ v]
 
 
--- | Table of contents of the document headings (levels 1&2), with the
--- setting "auto", only for documents with many headings
-toc :: PD.Pandoc -> View ()
-toc doc = do
-  loc <- askLoc
+-- | The headings of the table of contents of the document (levels 1&2), when
+-- it has one: with the setting "auto", only for documents with many headings
+tocHeadings :: PD.Pandoc -> View [(Int, T.Text, T.Text)]
+tocHeadings doc = do
   setting <- asks ctxToc
-  let visible = case setting of
-        K.TocOn   -> not (null headings)
-        K.TocAuto -> length headings > 5
-        K.TocOff  -> False
-  when visible $
-    nav_ [class_ "toc", ariaLabel (K.loc_Contents loc)] $
-      tocList headings
+  return $ case setting of
+    K.TocOn   -> headings
+    K.TocAuto | length headings > 5 -> headings
+    _ -> []
   where
     headings = PW.query heading doc
     heading (PD.Header lvl (ident, _, _) ils)
       | lvl <= 2, not (T.null ident) = [(lvl, ident, inlinesText ils)]
     heading _ = []
+
+-- | Table of contents of the document, beside the column (wide screens, see
+-- 'tocInline' for the others)
+toc :: PD.Pandoc -> View ()
+toc doc = do
+  loc <- askLoc
+  headings <- tocHeadings doc
+  unless (null headings) $
+    nav_ [class_ "toc", ariaLabel (K.loc_Contents loc)] $
+      tocList headings
+
+-- | The same table of contents, folded, above the document: the theme shows
+-- it when there is no room beside the column for 'toc'
+tocInline :: PD.Pandoc -> View ()
+tocInline doc = do
+  loc <- askLoc
+  headings <- tocHeadings doc
+  unless (null headings) $
+    details_ [class_ "toc-inline"] $ do
+      summary_ $ locText K.loc_Contents
+      nav_ [ariaLabel (K.loc_Contents loc)] $ tocList headings
 
 -- | Nested lists : a heading contains the following deeper headings
 tocList :: Monad m => [(Int, T.Text, T.Text)] -> HtmlT m ()
@@ -582,6 +600,7 @@ pageView (PageView p canWrite doc findPage backlinks related keywords) = do
             dd_ $ sequence_ $ intersperse " "
               [ link (K.showValue k, browseLink (K.FieldCustom $ K.cmdName cmd) k)
               | k <- K.cmdKeys cmd ]
+    tocInline doc
     div_ ([class_ "document", pageLang] ++
           if canWrite then [ data_ "edit-url" (Url.editUrl $ K.pageUID p)
                            , data_ "edit-title" (K.loc_EditBlock loc) ] else []) $

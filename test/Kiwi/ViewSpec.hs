@@ -50,6 +50,16 @@ viewSpec = do
     html `shouldSatisfy` T.isInfixOf "<h1 class=\"page-title\" lang=\"fr\">Titre</h1>"
     html `shouldSatisfy` T.isInfixOf "<div class=\"document\" lang=\"fr\">"
 
+  it "folds the table of contents above the document, none without heading" $ do
+    let render doc = TL.toStrict $ renderText $
+          V.runView (V.anonymousCtx (Loc.locales UI_English) noContext) $ V.pageView
+                     (V.PageView (page "Titre") False doc (const $ Just Nothing) [] [] [])
+        heading ident = PD.Header 1 (ident, [], []) [PD.Str ident]
+    render (PD.Pandoc mempty [heading "a", heading "b"]) `shouldSatisfy` T.isInfixOf
+      "<details class=\"toc-inline\"><summary>Contents</summary><nav aria-label=\"Contents\">\
+      \<ul><li><a href=\"#a\">a</a></li><li><a href=\"#b\">b</a></li></ul></nav></details><div class=\"document\""
+    render (PD.Pandoc mempty []) `shouldNotSatisfy` T.isInfixOf "toc-inline"
+
   it "shows the summary of the page in the frame of its metadata, none without it" $ do
     let render p = TL.toStrict $ renderText $
           V.runView (V.anonymousCtx (Loc.locales UI_English) noContext) $ V.pageView
