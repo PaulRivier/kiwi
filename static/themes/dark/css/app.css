@@ -579,8 +579,8 @@ fieldset.flex legend {
   width: 1em;
   height: 1em;
   background-color: var(--kiwi-muted);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("/static/images/folder.svg") center / contain no-repeat;
+  mask: url("/static/images/folder.svg") center / contain no-repeat;
 }
 
 .sources-selection ul.sources-list li {
@@ -611,10 +611,10 @@ fieldset.flex legend {
    results), and on a thin line on the left of each page listed (browse
    page, related pages).
    Colors far from each other. */
-.source-0 { --kiwi-source: 235, 95, 85; }
-.source-1 { --kiwi-source: 240, 205, 70; }
-.source-2 { --kiwi-source: 100, 200, 100; }
-.source-3 { --kiwi-source: 80, 155, 245; }
+.source-0 { --kiwi-source: 240, 205, 70; } /* yellow */
+.source-1 { --kiwi-source: 80, 155, 245; } /* blue */
+.source-2 { --kiwi-source: 100, 200, 100; } /* green */
+.source-3 { --kiwi-source: 235, 95, 85; } /* red */
 .source-4 { --kiwi-source: 240, 240, 240; }
 .source-5 { --kiwi-source: 245, 145, 50; }
 
@@ -624,7 +624,7 @@ fieldset.flex legend {
 
 /* softened: a mark, not a signal */
 ul.pages-list li[class*="source-"] {
-  border-left: 3px solid rgba(var(--kiwi-source), 0.6);
+  border-left: 3px solid rgba(var(--kiwi-source), 0.8);
 }
 
 /* the sources on the left, the archive mode on the right */
@@ -1031,15 +1031,15 @@ h1.page-title::after {
 }
 
 /* links that leave kiwi (external) or open a file of the source: an icon
-   before the text, in the color of the link. The SVG is a mask over the
-   current color; it is not underlined and stays with the text when the line
-   wraps. */
+   before the text, in the color of the link. The SVG (images/link-*.svg) is
+   a mask over the current color; it is not underlined and stays with the
+   text when the line wraps. */
 .document a.kiwi-link-external {
-  --kiwi-link-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='M10 14L21 3'/%3E%3C/svg%3E");
+  --kiwi-link-icon: url("/static/images/link-external.svg");
 }
 
 .document a.kiwi-link-file {
-  --kiwi-link-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 2v6h6'/%3E%3Cpath d='M16 13H8M16 17H8'/%3E%3C/svg%3E");
+  --kiwi-link-icon: url("/static/images/link-file.svg");
 }
 
 .document a.kiwi-link-external::before,
