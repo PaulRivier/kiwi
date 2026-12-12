@@ -18,8 +18,15 @@
   --kiwi-error:     224, 108, 108;
   --kiwi-primary:   0, 120, 231;
 
+  /* secondary texts, frames, corners: the same everywhere. The secondary
+     grey stays readable (6.5:1 over the background). */
+  --kiwi-muted: rgba(var(--kiwi-text), 0.65);
+  --kiwi-border: rgba(var(--kiwi-text), 0.2);
+  --kiwi-radius: 4px;
+
   --kiwi-content-width: 800px;
   --kiwi-nav-height: 60px;
+  --kiwi-toc-width: 260px;
 }
 
 
@@ -46,6 +53,24 @@ input, button {
   font: inherit;
 }
 
+/* links of the interface: in the color of the links to pages (the specific
+   ones, tags, sources..., have their own) */
+a {
+  color: rgba(var(--kiwi-page-link), 0.8);
+  text-decoration: none;
+}
+
+a:hover {
+  color: rgb(var(--kiwi-page-link));
+  text-decoration: underline dotted;
+}
+
+/* one visible focus for the keyboard, the fields have their border */
+:focus-visible {
+  outline: 2px solid rgb(var(--kiwi-primary));
+  outline-offset: 2px;
+}
+
 input {
   padding: 0.4em 0.6em;
   background-color: rgb(var(--kiwi-bg));
@@ -54,7 +79,7 @@ input {
   border-radius: 4px;
 }
 
-input:focus {
+input:focus, textarea:focus {
   outline: none;
   border-color: rgb(var(--kiwi-primary));
 }
@@ -86,16 +111,26 @@ nav.top-nav {
   justify-content: space-between;
   align-items: center;
   background-color: rgb(var(--kiwi-bg));
+  /* the content scrolls below it */
+  border-bottom: 1px solid var(--kiwi-border);
+  margin-bottom: 12px;
 }
 
 .nav-actions {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
+/* the search field takes the room left by the icons, on narrow screens */
 form.search {
+  min-width: 0;
   margin: 0 0 0 16px;
+}
+
+nav.top-nav form.search input {
+  width: 100%;
 }
 
 /* icon links and buttons */
@@ -110,7 +145,7 @@ form.search {
   display: block;
   width: 24px;
   height: 24px;
-  opacity: 0.5;
+  opacity: 0.7;
 }
 
 .icon:hover img {
@@ -133,7 +168,7 @@ button.icon:disabled img {
   line-height: 24px;
   font-size: 1.1em;
   color: rgb(var(--kiwi-text));
-  opacity: 0.5;
+  opacity: 0.7;
 }
 
 .icon:hover .glyph {
@@ -161,12 +196,12 @@ footer.site-footer {
   max-width: var(--kiwi-content-width);
   margin: 40px auto 0;
   padding: 12px 16px 20px;
-  border-top: 1px solid rgba(var(--kiwi-text), 0.12);
+  border-top: 1px solid var(--kiwi-border);
   font-size: 0.9em;
 }
 
 footer.site-footer a {
-  color: rgba(var(--kiwi-text), 0.5);
+  color: var(--kiwi-muted);
   text-decoration: none;
 }
 
@@ -181,11 +216,7 @@ footer.site-footer a:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  opacity: 0.3;
-}
-
-.layout-login:hover {
-  opacity: 1;
+  color: var(--kiwi-muted);
 }
 
 .layout-login form {
@@ -193,51 +224,67 @@ footer.site-footer a:hover {
 }
 
 .layout-login a.login {
+  color: var(--kiwi-muted);
+}
+
+.layout-login a.login:hover {
   color: rgb(var(--kiwi-text));
-  text-decoration: none;
 }
 
 .layout-login .icon img {
   width: 16px;
   height: 16px;
-  opacity: 1;
 }
 
 
 /* Table of contents */
 
+/* against the left of the column, readable but in grey: the heading being
+   read in white, with a mark */
 nav.toc {
   position: fixed;
-  top: 120px;
-  left: 10px;
+  top: calc(var(--kiwi-nav-height) + 40px);
+  left: max(10px, calc(50vw - var(--kiwi-content-width) / 2 - var(--kiwi-toc-width) - 16px));
+  width: var(--kiwi-toc-width);
   max-width: calc((100vw - var(--kiwi-content-width)) / 2 - 30px);
-  max-height: calc(100vh - 140px);
+  max-height: calc(100vh - var(--kiwi-nav-height) - 60px);
   overflow-y: auto;
-  opacity: 0.1;
-}
-
-nav.toc:hover {
-  opacity: 0.7;
+  font-size: 0.9em;
+  line-height: 1.4;
 }
 
 nav.toc > ul {
-  padding: 10px 6px;
-  border: 1px solid rgb(var(--kiwi-text));
-  border-radius: 6px;
+  padding: 2px 0;
+  border-left: 1px solid var(--kiwi-border);
 }
 
 nav.toc ul {
   margin: 0;
-  padding-left: 10px;
+  padding-left: 12px;
   list-style: none;
 }
 
+nav.toc li {
+  margin: 3px 0;
+}
+
 nav.toc a {
+  display: block;
+  color: rgba(var(--kiwi-text), 0.55);
+}
+
+/* the focus inside the frame, that scrolls */
+nav.toc a:focus-visible {
+  outline-offset: -2px;
+}
+
+nav.toc a:hover {
   color: rgb(var(--kiwi-text));
   text-decoration: none;
 }
 
 nav.toc a.active {
+  color: rgb(var(--kiwi-text));
   font-weight: bold;
 }
 
@@ -264,8 +311,8 @@ form.login {
   width: 14em;
   margin: 100px auto 0;
   padding: 12px;
-  border: 1px solid rgb(var(--kiwi-text));
-  border-radius: 6px;
+  border: 1px solid var(--kiwi-border);
+  border-radius: var(--kiwi-radius);
 }
 
 form.login p.login-error {
@@ -276,19 +323,24 @@ form.login p.login-error {
 
 /* Lists of links */
 
+/* lines of chips, from the left: tags in green, pages in blue, the same
+   shape */
 ul.flex-hz {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-around;
+  justify-content: flex-start;
   align-items: center;
+  gap: 8px;
   list-style: none;
-  padding: 4px;
+  margin: 10px 0 12px 0;
+  padding: 0;
 }
 
 ul.flex-hz li {
-  margin: 12px 12px 0 0;
-  padding: 2px 5px;
-  border: 1px solid rgba(var(--kiwi-page-link), 0.5);
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgba(var(--kiwi-page-link), 0.4);
+  border-radius: var(--kiwi-radius);
 }
 
 ul.flex-hz li:hover {
@@ -296,12 +348,13 @@ ul.flex-hz li:hover {
 }
 
 ul.flex-hz li a {
+  display: block;
+  padding: 2px 10px;
   text-decoration: none;
 }
 
 ul.tags-list li {
-  padding: 0;
-  border-color: rgba(var(--kiwi-tag-link), 0.5);
+  border-color: rgba(var(--kiwi-tag-link), 0.4);
 }
 
 ul.tags-list li:hover {
@@ -309,24 +362,15 @@ ul.tags-list li:hover {
 }
 
 ul.tags-list li a {
-  display: block;
-  padding: 5px;
-  color: rgba(var(--kiwi-tag-link), 0.7);
+  color: rgba(var(--kiwi-tag-link), 0.8);
 }
 
 ul.tags-list li a:hover {
   color: rgb(var(--kiwi-tag-link));
 }
 
-ul.pages-list li {
-  padding: 0;
-  border-radius: 6px;
-}
-
 ul.pages-list li a {
-  display: block;
-  padding: 10px;
-  color: rgba(var(--kiwi-page-link), 0.7);
+  color: rgba(var(--kiwi-page-link), 0.8);
 }
 
 ul.pages-list li a:hover {
@@ -355,7 +399,7 @@ ul.pages-list li a:hover {
 }
 
 .search-results-page ul.results li a .title {
-  color: rgba(var(--kiwi-page-link), 0.7);
+  color: rgba(var(--kiwi-page-link), 0.8);
   font-weight: bold;
 }
 
@@ -379,6 +423,11 @@ ul.pages-list li a:hover {
 }
 
 /* other pages match, but are not shown */
+/* the search field of a search without result, in the column */
+.search-results-page form.search {
+  margin: 0;
+}
+
 .search-results-page p.search-more {
   margin: 2em 0 0 0;
   padding: 0 10px;
@@ -418,8 +467,7 @@ ul.pages-list li a:hover {
 }
 
 .doctor-page ul.broken-links a {
-  color: rgba(var(--kiwi-page-link), 0.7);
-  text-decoration: none;
+  color: rgba(var(--kiwi-page-link), 0.8);
 }
 
 .doctor-page ul.broken-links a:hover {
@@ -429,16 +477,13 @@ ul.pages-list li a:hover {
 
 fieldset.flex {
   margin: 0 0 20px 0;
-  padding: 0 10px;
-  border: 1px solid rgba(var(--kiwi-text), 0.12);
+  padding: 0 12px;
+  border: 1px solid var(--kiwi-border);
+  border-radius: var(--kiwi-radius);
 }
 
 fieldset.flex legend {
-  padding: 0 12px;
-}
-
-fieldset.flex ul {
-  padding: 2px;
+  padding: 0 6px;
 }
 
 .tags-selection fieldset.flex {
@@ -502,8 +547,7 @@ fieldset.flex ul {
 .archive-switch {
   margin-left: auto;
   padding: 0 0.4em;
-  color: rgba(var(--kiwi-text), 0.3);
-  text-decoration: none;
+  color: var(--kiwi-muted);
 }
 
 a.archive-switch:hover {
@@ -529,16 +573,15 @@ a.archive-switch.active:hover,
 }
 
 .filters-selection ul.filters-list li {
-  margin: 0 10px 0 0;
-  padding: 0;
-  border: 1px solid rgba(var(--kiwi-text), 0.3);
-  border-radius: 6px;
+  border-color: rgba(var(--kiwi-text), 0.4);
+}
+
+.filters-selection ul.filters-list li:hover {
+  border-color: rgb(var(--kiwi-text));
 }
 
 .filters-selection ul.filters-list li a {
-  display: block;
-  padding: 2px 8px;
-  color: rgba(var(--kiwi-text), 0.7);
+  color: rgba(var(--kiwi-text), 0.8);
 }
 
 .filters-selection ul.filters-list li a:hover {
@@ -579,15 +622,22 @@ a.archive-switch.active:hover,
    right. Too many tags wrap on several lines, the source and the archive
    mode stay on the first line. */
 .page-view .sources-selection {
-  margin: 12px 0;
+  margin: 0 0 12px 0;
 }
 
 .page-view .sources-selection ul.sources-list,
 .page-view .sources-selection .archive-flag {
   flex-shrink: 0;
   /* aligned with the text of the first line of tags */
-  padding-top: 6px;
+  padding-top: 3px;
   white-space: nowrap;
+}
+
+/* the source of the page: where it is, not a title */
+.page-view .sources-selection ul.sources-list li.selected span {
+  padding: 0;
+  color: var(--kiwi-muted);
+  font-weight: normal;
 }
 
 .page-view ul.tags-list {
@@ -646,9 +696,13 @@ a.archive-switch.active:hover,
 /* the summary of the page, above the custom metadata */
 .page-view p.page-summary {
   margin: 0;
-  font-style: italic;
-  text-align: right;
-  color: rgba(var(--kiwi-text), 0.85);
+  color: rgba(var(--kiwi-text), 0.8);
+}
+
+/* the summary alone: a line below the title, no frame */
+.page-view fieldset.page-meta:not(:has(dl)) {
+  padding: 0;
+  border: none;
 }
 
 .page-view p.page-summary + dl.page-meta-list {
@@ -670,21 +724,12 @@ a.archive-switch.active:hover,
 .page-view fieldset.related,
 .page-view fieldset.keywords {
   margin: 2.5em 0 0 0;
-  border-color: rgba(var(--kiwi-page-link), 0.3);
-}
-
-.page-view fieldset.keywords {
-  border-color: rgba(var(--kiwi-text), 0.3);
 }
 
 .page-view fieldset.related + fieldset.keywords {
   margin-top: 1.2em;
 }
 
-.page-view fieldset.related ul.related,
-.page-view fieldset.keywords ul.keywords {
-  margin: 0 0 12px 0;
-}
 
 /* the icon of the backlinks, before their title */
 .page-view ul.related li a img.backlink {
@@ -695,28 +740,24 @@ a.archive-switch.active:hover,
   opacity: 0.6;
 }
 
-/* the keywords are searches: in the color of the text, not of the links to
+/* the keywords are searches: words in the color of the text, not chips of
    pages */
-.page-view fieldset.keywords ul.keywords a {
-  color: rgba(var(--kiwi-text), 0.7);
-  text-decoration: none;
+.page-view fieldset.keywords ul.keywords {
+  gap: 4px 16px;
+}
+
+.page-view fieldset.keywords ul.keywords li {
+  border: none;
+}
+
+.page-view fieldset.keywords ul.keywords li a {
+  padding: 2px 0;
+  color: rgba(var(--kiwi-text), 0.75);
 }
 
 .page-view fieldset.keywords ul.keywords a:hover {
   color: rgb(var(--kiwi-text));
   text-decoration: underline dotted;
-}
-
-.page-view fieldset.keywords ul.keywords li {
-  border: none;
-  margin: 4px 8px 0 0;
-  padding: 2px 2px;
-  /* border-color: rgba(var(--kiwi-text), 0.3); */
-}
-
-.page-view fieldset.keywords ul.keywords li:hover {
-  border: none;
-  /* border-color: rgba(var(--kiwi-text), 0.7); */
 }
 
 /* centered, with a short centered rule below: it can not be mistaken for a
@@ -726,6 +767,11 @@ h1.page-title {
   font-size: 2em;
   line-height: 1.25;
   text-align: center;
+}
+
+/* the title of the page being deleted: a link back to it */
+h1.page-title a {
+  color: inherit;
 }
 
 h1.page-title::after {
@@ -860,25 +906,33 @@ h1.page-title::after {
   width: 18px;
   height: 18px;
   line-height: 18px;
-  opacity: 0.2;
 }
 
-.metadata-page button.copy .glyph:hover {
+/* the copy button of a line, shown with the mouse or the focus on the line
+   (always on touch screens) */
+.metadata-page .meta-entry button.copy .glyph {
+  opacity: 0;
+}
+
+.metadata-page .meta-entry:hover button.copy .glyph,
+.metadata-page .meta-entry:focus-within button.copy .glyph {
+  opacity: 0.7;
+}
+
+.metadata-page .meta-entry button.copy:hover .glyph {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .metadata-page .meta-entry button.copy .glyph {
+    opacity: 0.5;
+  }
 }
 
 
 /* Document */
 
-.document a {
-  color: rgba(var(--kiwi-page-link), 0.7);
-  text-decoration: none;
-}
-
-.document a:hover {
-  color: rgb(var(--kiwi-page-link));
-  text-decoration: underline dotted;
-}
+/* the links of the document are those of the interface (see a) */
 
 /* link to a page that does not exist, or that the user can not read */
 .document a.kiwi-link-broken,
@@ -1070,7 +1124,11 @@ pre {
   text-align: center;
 }
 
+/* a table wider than the column scrolls, not the page */
 .document table {
+  display: block;
+  max-width: fit-content;
+  overflow-x: auto;
   margin: 25px auto;
   border-collapse: collapse;
   border: 1px solid rgba(var(--kiwi-text), 0.62);
@@ -1210,8 +1268,8 @@ form.page-editor textarea.editor-meta {
   padding: 6px 8px;
   background-color: rgb(var(--kiwi-bg));
   color: rgb(var(--kiwi-text));
-  border: 1px solid rgba(var(--kiwi-text), 0.2);
-  border-radius: 4px;
+  border: 1px solid var(--kiwi-border);
+  border-radius: var(--kiwi-radius);
   font: 0.95em ui-monospace, monospace;
 }
 
@@ -1389,6 +1447,7 @@ form.page-editor input.page-name {
 
 .editor-actions a.cancel {
   color: rgba(var(--kiwi-text), 0.7);
+  text-decoration: underline;
 }
 
 .editor-actions a.cancel:hover {
@@ -1407,8 +1466,8 @@ form.page-editor .editor-delete a.delete-page {
   display: inline-block;
   margin-top: 12px;
   padding: 0.4em 1em;
-  border-radius: 4px;
-  background-color: rgba(var(--kiwi-error), 0.5);
+  border-radius: var(--kiwi-radius);
+  background-color: rgba(var(--kiwi-error), 0.7);
   color: white;
   text-decoration: none;
 }
