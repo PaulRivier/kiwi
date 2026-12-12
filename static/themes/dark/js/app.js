@@ -465,9 +465,18 @@ if (editorForm && window.EasyMDE) {
   };
   const metaDraft = storage.get();
   if (metaDraft !== null) meta.value = metaDraft;
-  // the text area grows with the header
-  const fitMeta = () => { meta.rows = Math.max(3, meta.value.split("\n").length + 1); };
+  // the text area grows with the header, as displayed (a long line wraps on
+  // a narrow screen), and a free line below it; three lines at least
+  const fitMeta = () => {
+    const style = getComputedStyle(meta);
+    const line = parseFloat(style.lineHeight) || 1.2 * parseFloat(style.fontSize);
+    meta.rows = 2;
+    meta.style.height = "auto";
+    const borders = meta.offsetHeight - meta.clientHeight;
+    meta.style.height = `${Math.max(meta.scrollHeight + line, 3 * line) + borders}px`;
+  };
   fitMeta();
+  addEventListener("resize", fitMeta);
 
   const vocabulary = $("#meta-vocabulary");
   if (vocabulary) headerSuggestions(meta, JSON.parse(vocabulary.textContent), data.newValue);
@@ -682,6 +691,14 @@ if (editorForm && window.EasyMDE) {
     else if (response.status === 400) alert(`${data.errorInvalid}\n${await response.text()}`);
     else alert(`${data.errorFailed} (HTTP ${response.status})`);
   });
+
+  // Ctrl+S or Ctrl+Enter (Cmd on macOS) saves, as the button does
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (e.key !== "s" && e.key !== "S" && e.key !== "Enter") return;
+    e.preventDefault();
+    if (!$("form.page-editor .save").disabled) editorForm.requestSubmit();
+  }, true);
 }
 
 
