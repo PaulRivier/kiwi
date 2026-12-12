@@ -624,7 +624,7 @@ fieldset.flex legend {
 
 /* softened: a mark, not a signal */
 ul.pages-list li[class*="source-"] {
-  border-left: 3px solid rgba(var(--kiwi-source), 0.55);
+  border-left: 3px solid rgba(var(--kiwi-source), 0.6);
 }
 
 /* the sources on the left, the archive mode on the right */
