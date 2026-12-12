@@ -323,14 +323,14 @@ form.login p.login-error {
 
 /* Lists of links */
 
-/* lines of chips, from the left: tags in green, pages in blue, the same
-   shape */
+/* lines of chips, spread over the line: tags in green, pages in blue, the
+   same shape */
 ul.flex-hz {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-start;
+  justify-content: space-around;
   align-items: center;
-  gap: 8px;
+  gap: 12px 16px;
   list-style: none;
   margin: 10px 0 12px 0;
   padding: 0;
@@ -588,8 +588,12 @@ a.archive-switch.active:hover,
   color: rgb(var(--kiwi-text));
 }
 
+/* the values of a field: words, not chips, close to each other */
+.custom-meta-selection ul.custom-meta-list {
+  gap: 8px 18px;
+}
+
 .custom-meta-selection ul.custom-meta-list li {
-  margin: 6px 6px 0 0;
   border: none;
   opacity: 0.7;
 }
@@ -599,7 +603,7 @@ a.archive-switch.active:hover,
 }
 
 .custom-meta-selection ul.custom-meta-list li a {
-  padding: 2px;
+  padding: 0;
   color: rgb(var(--kiwi-text));
 }
 
@@ -696,13 +700,8 @@ a.archive-switch.active:hover,
 /* the summary of the page, above the custom metadata */
 .page-view p.page-summary {
   margin: 0;
-  color: rgba(var(--kiwi-text), 0.8);
-}
-
-/* the summary alone: a line below the title, no frame */
-.page-view fieldset.page-meta:not(:has(dl)) {
-  padding: 0;
-  border: none;
+  font-style: italic;
+  color: rgba(var(--kiwi-text), 0.85);
 }
 
 .page-view p.page-summary + dl.page-meta-list {
