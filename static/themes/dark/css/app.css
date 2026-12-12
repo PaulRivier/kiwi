@@ -601,20 +601,19 @@ fieldset.flex legend {
   border-bottom-color: rgba(var(--kiwi-text), 0.7);
 }
 
-/* Marks of the sources: a thin line of the color of the source (by its rank
-   among the sources of the kiwi) on the left of its name, and of each page
-   listed when they come from several sources. Soft colors, apart from those
-   of the pages, tags, errors and internal metadata. */
-.source-0 { --kiwi-source: 224, 176, 80; }
-.source-1 { --kiwi-source: 224, 140, 176; }
-.source-2 { --kiwi-source: 154, 168, 200; }
-.source-3 { --kiwi-source: 120, 190, 150; }
-.source-4 { --kiwi-source: 200, 160, 120; }
-.source-5 { --kiwi-source: 220, 220, 140; }
+/* Marks of the sources: the color of the source (by its rank among the
+   sources of the kiwi) on the first letter of its name, and on a thin line
+   on the left of each page listed when they come from several sources.
+   Colors far from each other. */
+.source-0 { --kiwi-source: 235, 95, 85; }
+.source-1 { --kiwi-source: 240, 205, 70; }
+.source-2 { --kiwi-source: 100, 200, 100; }
+.source-3 { --kiwi-source: 80, 155, 245; }
+.source-4 { --kiwi-source: 240, 240, 240; }
+.source-5 { --kiwi-source: 245, 145, 50; }
 
-.sources-selection ul.sources-list li[class*="source-"] :is(a, span) {
-  padding-left: 0.4em;
-  border-left: 2px solid rgb(var(--kiwi-source));
+.sources-selection ul.sources-list li[class*="source-"] :is(a, span)::first-letter {
+  color: rgb(var(--kiwi-source));
 }
 
 ul.pages-list li[class*="source-"] {
