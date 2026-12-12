@@ -658,7 +658,6 @@ data Locales = Locales
   , loc_Access :: T.Text
   , loc_Copy :: T.Text
   , loc_Archives :: T.Text
-  , loc_Sources :: T.Text   -- ^ label of the sources of the browse page
   -- | the /doctor page: title, broken links, when there is none, files not
   -- loaded, files linked by no page
   , loc_Doctor :: T.Text

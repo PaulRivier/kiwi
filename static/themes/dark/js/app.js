@@ -560,6 +560,8 @@ if (editorForm && window.EasyMDE) {
       name.textContent = file.name;
       row.append(name);
       list.append(row);
+      // the frame is folded when the page linked no file
+      filesFrame.open = true;
       const query = new URLSearchParams({ name: file.name });
       let response, reason;
       try {

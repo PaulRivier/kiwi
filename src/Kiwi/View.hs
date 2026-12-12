@@ -381,9 +381,12 @@ layout fr content = do
         script_ [src_ "/static/vendor/easymde.min.js", defer_ ""] T.empty
       link_ [rel_ "stylesheet", href_ "/static/css/app.css"]
       script_ [type_ "module", src_ "/static/js/app.js"] T.empty
-    -- the table of contents after the column: the keyboard reaches the
-    -- navigation bar first (its place is fixed by the theme)
+    -- the account first (in the top right corner, fixed by the theme, or
+    -- above the navigation bar on narrow screens), the table of contents
+    -- after the column: the keyboard reaches the navigation bar before it
+    -- (its place is fixed by the theme)
     body_ $ do
+      loginBox
       div_ [class_ "layout"] $ do
         navigation fr
         main_ [class_ "page-content"] content
@@ -435,7 +438,6 @@ navigation fr = do
         ReloadAction -> newPage Nothing
         NoActions -> mempty
       searchForm [] (frQuery fr)
-      loginBox
 
 -- | Texts of the alerts shown by app.js when an action fails
 actionAlerts :: K.Locales -> [Attributes]
@@ -503,9 +505,7 @@ loginBox = do
       span_ [class_ "username"] $ toHtml u
       form_ [action_ "/logout", method_ "post"] $ do
         loc <- askLoc
-        -- the account in the title too: the theme hides its name on phones
-        button_ [ type_ "submit", class_ "icon logout"
-                , title_ (K.loc_Logout loc <> " (" <> u <> ")") ] $
+        button_ [type_ "submit", class_ "icon logout", title_ (K.loc_Logout loc)] $
           icon "logout"
     Nothing -> a_ [href_ "/login", class_ "login"] $ locText K.loc_Login
 
@@ -723,18 +723,19 @@ placeFields place = do
     jsonScript "page-folders" (npFolders place)
 
 -- | The files of the editor (app.js shows the frame, which needs the markdown
--- editor): those that the page links (uid, path in the source), each one with
--- the text that its button inserts in the body ('insertFileLink'), then
--- those sent from this editor, added by app.js. The file field has no name:
--- the form does not send it.
+-- editor), folded when the page links none: those that the page links (uid,
+-- path in the source), each one with the text that its button inserts in the
+-- body ('insertFileLink'), then those sent from this editor, added by app.js
+-- (which unfolds the frame). The file field has no name: the form does not
+-- send it.
 editorFiles :: [(T.Text, FP.FilePath)] -> View ()
 editorFiles files = do
   loc <- askLoc
-  fieldset_ [ class_ "editor-files", hidden_ ""
+  details_ ([ class_ "editor-files", hidden_ ""
             , data_ "insert" (K.loc_InsertFile loc), data_ "delete" (K.loc_Delete loc)
             , data_ "error-too-large" (K.loc_FileTooLarge loc)
-            , data_ "error-refused" (K.loc_FileRefused loc) ] $ do
-    legend_ $ locText K.loc_EditorFiles
+            , data_ "error-refused" (K.loc_FileRefused loc) ] ++ [open_ "" | not (null files)]) $ do
+    summary_ $ locText K.loc_EditorFiles
     ul_ [class_ "editor-files-list"] $ forM_ files $ \(uid, path) ->
       li_ [data_ "uid" uid, data_ "link" (insertFileLink path uid)] $ do
         span_ [class_ "file-name"] $ toHtml $ servedName $ FP.takeFileName path
@@ -827,8 +828,7 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
     -- archive switch
     when (length sourceToggles > 1 || isJust switch) $
       div_ [class_ "sources-selection"] $ do
-        unless (null sourceToggles) $ do
-          span_ [class_ "sources-label"] $ locText K.loc_Sources
+        unless (null sourceToggles) $
           ul_ [class_ "flex-hz sources-list"] $ mapM_ toggleItem sourceToggles
         forM_ switch $ \target ->
           a_ [ href_ target

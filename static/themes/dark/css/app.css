@@ -210,14 +210,15 @@ footer.site-footer a:hover {
   color: rgb(var(--kiwi-text));
 }
 
-/* the account, at the end of the navigation bar */
+/* the account, in the top right corner, out of the column */
 .layout-login {
+  position: fixed;
+  top: 20px;
+  right: 20px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-left: 4px;
+  gap: 8px;
   color: var(--kiwi-muted);
-  white-space: nowrap;
 }
 
 .layout-login form {
@@ -339,12 +340,12 @@ details.toc-inline a:hover {
   details.toc-inline {
     display: block;
   }
-}
 
-/* phones: the name of the account in the title of the logout button only */
-@media (max-width: 600px) {
-  .layout-login .username {
-    display: none;
+  /* above the navigation bar, on the right */
+  .layout-login {
+    position: static;
+    justify-content: flex-end;
+    padding: 8px 16px 0;
   }
 }
 
@@ -556,74 +557,58 @@ fieldset.flex legend {
   color: rgba(var(--kiwi-page-link), 0.8);
 }
 
+/* Sources: each one a folder (a source is a folder of the content), before
+   its name. Those of the context (selected on the browse page): a filled
+   folder, in white, underlined; the others in grey, an outlined folder. */
+.sources-selection {
+  --kiwi-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
+  --kiwi-folder-filled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
+}
+
 .sources-selection ul.sources-list {
   justify-content: flex-start;
+  gap: 4px 18px;
   margin: 0;
-  margin-bottom: 12px;
   padding: 0;
 }
 
 .sources-selection ul.sources-list li {
-  margin: 0 0 0 10px;
+  margin: 0;
   padding: 0;
   border: none;
 }
 
-.sources-selection ul.sources-list li a {
-  padding: 0 0.2em;
-  color: rgba(var(--kiwi-text), 0.5);
+.sources-selection ul.sources-list li :is(a, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 1px 0;
+  color: var(--kiwi-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.sources-selection ul.sources-list li :is(a, span)::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  background-color: currentColor;
+  -webkit-mask: var(--kiwi-folder) center / contain no-repeat;
+  mask: var(--kiwi-folder) center / contain no-repeat;
 }
 
 .sources-selection ul.sources-list li a:hover {
   color: rgb(var(--kiwi-text));
+  text-decoration: none;
 }
 
-/* sources of the context (links on the browse page, text elsewhere) */
-.sources-selection ul.sources-list li.selected a,
-.sources-selection ul.sources-list li.selected span {
-  padding: 0 0.2em;
+.sources-selection ul.sources-list li.selected :is(a, span) {
   color: rgb(var(--kiwi-text));
-  font-weight: bold;
+  border-bottom-color: rgba(var(--kiwi-text), 0.7);
 }
 
-/* the sources of the browse page: chips, those of the context filled */
-.sources-label {
-  margin-right: 10px;
-  color: var(--kiwi-muted);
-  white-space: nowrap;
-}
-
-.tags-page .sources-selection {
-  align-items: center;
-}
-
-.tags-page .sources-selection ul.sources-list {
-  gap: 8px;
-}
-
-.tags-page .sources-selection ul.sources-list li {
-  margin: 0;
-  border: 1px solid rgba(var(--kiwi-text), 0.4);
-  border-radius: var(--kiwi-radius);
-}
-
-.tags-page .sources-selection ul.sources-list li:hover {
-  border-color: rgb(var(--kiwi-text));
-}
-
-.tags-page .sources-selection ul.sources-list li a {
-  padding: 1px 10px;
-  color: rgba(var(--kiwi-text), 0.8);
-}
-
-.tags-page .sources-selection ul.sources-list li.selected {
-  background-color: rgba(var(--kiwi-text), 0.15);
-  border-color: rgba(var(--kiwi-text), 0.6);
-}
-
-.tags-page .sources-selection ul.sources-list li.selected a {
-  padding: 1px 10px;
-  color: rgb(var(--kiwi-text));
+.sources-selection ul.sources-list li.selected :is(a, span)::before {
+  -webkit-mask-image: var(--kiwi-folder-filled);
+  mask-image: var(--kiwi-folder-filled);
 }
 
 /* the sources on the left, the archive mode on the right */
@@ -731,11 +716,10 @@ a.archive-switch.active:hover,
   white-space: nowrap;
 }
 
-/* the source of the page: where it is, not a title */
+/* the source of the page: where it is, not a choice */
 .page-view .sources-selection ul.sources-list li.selected span {
-  padding: 0;
   color: var(--kiwi-muted);
-  font-weight: normal;
+  border-bottom-color: transparent;
 }
 
 .page-view ul.tags-list {
@@ -1404,21 +1388,30 @@ form.page-editor .meta-suggestions .meta-new {
 /* the files of the editor (app.js shows the frame), below the body: a line
    by file, its buttons after its name; the button to send files and the
    help below them */
-form.page-editor fieldset.editor-files {
+/* folded when the page links no file, as the folded table of contents */
+form.page-editor details.editor-files {
   margin: 4px 0 24px 0;
-  padding: 4px 12px 8px;
-  border: 1px solid rgba(var(--kiwi-text), 0.2);
-  border-radius: 4px;
+  padding: 0.3em 12px;
+  border: 1px solid var(--kiwi-border);
+  border-radius: var(--kiwi-radius);
   font-size: 0.9em;
 }
 
-form.page-editor fieldset.editor-files[hidden] {
+form.page-editor details.editor-files[hidden] {
   display: none;
 }
 
-form.page-editor .editor-files legend {
-  padding: 0 4px;
-  color: rgba(var(--kiwi-text), 0.6);
+form.page-editor .editor-files summary {
+  color: var(--kiwi-muted);
+  cursor: pointer;
+}
+
+form.page-editor details.editor-files[open] summary {
+  margin-bottom: 0.4em;
+}
+
+form.page-editor details.editor-files[open] {
+  padding-bottom: 8px;
 }
 
 form.page-editor ul.editor-files-list {
