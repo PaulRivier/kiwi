@@ -557,19 +557,25 @@ fieldset.flex legend {
   color: rgba(var(--kiwi-page-link), 0.8);
 }
 
-/* Sources: each one a folder (a source is a folder of the content), before
-   its name. Those of the context (selected on the browse page): a filled
-   folder, in white, underlined; the others in grey, an outlined folder. */
-.sources-selection {
-  --kiwi-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
-  --kiwi-folder-filled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
-}
-
+/* Sources: one folder at the start of the line (a source is a folder of the
+   content), then their names; those of the context (selected on the browse
+   page) in white and underlined, the others in grey. Each one can have the
+   mark of its source (see .source-N). */
 .sources-selection ul.sources-list {
   justify-content: flex-start;
-  gap: 4px 18px;
+  align-items: center;
+  gap: 4px 16px;
   margin: 0;
   padding: 0;
+}
+
+.sources-selection ul.sources-list::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  background-color: var(--kiwi-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .sources-selection ul.sources-list li {
@@ -579,21 +585,10 @@ fieldset.flex legend {
 }
 
 .sources-selection ul.sources-list li :is(a, span) {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35em;
+  display: block;
   padding: 1px 0;
   color: var(--kiwi-muted);
   border-bottom: 2px solid transparent;
-}
-
-.sources-selection ul.sources-list li :is(a, span)::before {
-  content: "";
-  width: 1em;
-  height: 1em;
-  background-color: currentColor;
-  -webkit-mask: var(--kiwi-folder) center / contain no-repeat;
-  mask: var(--kiwi-folder) center / contain no-repeat;
 }
 
 .sources-selection ul.sources-list li a:hover {
@@ -606,9 +601,24 @@ fieldset.flex legend {
   border-bottom-color: rgba(var(--kiwi-text), 0.7);
 }
 
-.sources-selection ul.sources-list li.selected :is(a, span)::before {
-  -webkit-mask-image: var(--kiwi-folder-filled);
-  mask-image: var(--kiwi-folder-filled);
+/* Marks of the sources: a thin line of the color of the source (by its rank
+   among the sources of the kiwi) on the left of its name, and of each page
+   listed when they come from several sources. Soft colors, apart from those
+   of the pages, tags, errors and internal metadata. */
+.source-0 { --kiwi-source: 224, 176, 80; }
+.source-1 { --kiwi-source: 224, 140, 176; }
+.source-2 { --kiwi-source: 154, 168, 200; }
+.source-3 { --kiwi-source: 120, 190, 150; }
+.source-4 { --kiwi-source: 200, 160, 120; }
+.source-5 { --kiwi-source: 220, 220, 140; }
+
+.sources-selection ul.sources-list li[class*="source-"] :is(a, span) {
+  padding-left: 0.4em;
+  border-left: 2px solid rgb(var(--kiwi-source));
+}
+
+ul.pages-list li[class*="source-"] {
+  border-left: 3px solid rgb(var(--kiwi-source));
 }
 
 /* the sources on the left, the archive mode on the right */
@@ -623,14 +633,10 @@ fieldset.flex legend {
   margin-bottom: 0;
 }
 
-.archive-switch {
+/* the archive mode, on the right of the sources: a link to leave it */
+.sources-selection .archive-switch {
   margin-left: auto;
   padding: 0 0.4em;
-  color: var(--kiwi-muted);
-}
-
-a.archive-switch:hover {
-  color: rgb(var(--kiwi-text));
 }
 
 .archive-switch.active,

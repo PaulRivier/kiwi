@@ -47,8 +47,9 @@ import           Control.Monad (forM_, unless, when)
 import           Control.Monad.Reader (Reader, asks, runReader)
 import qualified Data.Aeson as A
 import           Data.Functor.Identity (runIdentity)
-import           Data.List (intersperse)
+import           Data.List (elemIndex, intersperse)
 import           Data.Maybe (fromMaybe, isJust, isNothing)
+import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Lazy as TL
@@ -84,6 +85,10 @@ data ViewCtx = ViewCtx { ctxLocales :: K.Locales
                        , ctxContext :: K.Context      -- ^ navigation context
                        -- | the sources where the user can create a page
                        , ctxCreatable :: [T.Text]
+                       , ctxArchives :: Bool          -- ^ the user can read archives
+                       -- | all the sources of the kiwi, in order: the rank of
+                       -- each one gives its mark (see 'sourceClass')
+                       , ctxSources :: [K.SourceName]
                        }
 
 getViewCtx :: ActM ViewCtx
@@ -94,11 +99,14 @@ getViewCtx = ViewCtx <$> getLocales
                      <*> asksK K.tocSetting
                      <*> askContext
                      <*> (Auth.creatableSources <$> getDB <*> askLogin)
+                     <*> (Auth.hasArchives <$> askLogin <*> getDB)
+                     <*> (M.keys . K.dbSources <$> getDB)
 
 -- | The request of an anonymous user, with these texts and this navigation
--- context: no editor, the table of contents shown, no source to create in
+-- context: no editor, the table of contents shown, no source to create in,
+-- no archive, no source
 anonymousCtx :: K.Locales -> K.Context -> ViewCtx
-anonymousCtx loc ctx = ViewCtx loc Nothing False False K.TocOn ctx []
+anonymousCtx loc ctx = ViewCtx loc Nothing False False K.TocOn ctx [] False []
 
 getLocales :: ActM K.Locales
 getLocales = Loc.locales <$> asksK K.uiLang
@@ -138,12 +146,16 @@ data Frame = Frame
   , frToc     :: Maybe PD.Pandoc      -- ^ document of the table of contents
   , frQuery   :: T.Text               -- ^ text of the search field
   , frEditor  :: Bool                 -- ^ loads the markdown editor
+  -- | link of the footer to switch between the archives and the other
+  -- pages, when it keeps more than the context (the request of the browse
+  -- page)
+  , frArchiveSwitch :: Maybe T.Text
   }
 
 -- | A frame with this title: reload button, no table of contents, empty
--- search field, no editor
+-- search field, no editor, the archive switch of the context
 frame :: (K.Locales -> T.Text) -> Frame
-frame title = Frame title ReloadAction Nothing T.empty False
+frame title = Frame title ReloadAction Nothing T.empty False Nothing
 
 -- | Renders a complete HTML document: the frame and the content
 renderView :: Frame -> View () -> ActM TL.Text
@@ -252,7 +264,8 @@ data BrowseAll = BrowseAll
 -- | The browse page, with a link to switch between the archives and the
 -- other pages, if any
 renderBrowseAll :: Maybe T.Text -> BrowseAll -> ActM TL.Text
-renderBrowseAll switch ba = renderView (frame K.loc_Tags) $ browseView switch ba
+renderBrowseAll switch ba =
+  renderView (frame K.loc_Tags) { frArchiveSwitch = switch } $ browseView switch ba
 
 -- | Results of a query (see 'Kiwi.Controller.serveSearch')
 data SearchResults = SearchResults
@@ -391,7 +404,7 @@ layout fr content = do
         navigation fr
         main_ [class_ "page-content"] content
       forM_ (frToc fr) toc
-      footer
+      footer fr
 
 
 navigation :: Frame -> View ()
@@ -483,16 +496,25 @@ cmLinkTo text target = T.concat ["[", escapeChars "[]\\" text, "](", target, ")"
 
 
 -- | Links to the metadata and the doctor, out of the navigation context
--- except the archive mode, then to the documentation, in new tabs
-footer :: View ()
-footer = do
+-- except the archive mode, to switch between the archives and the other
+-- pages (when the user can read archives, or is in the archives), then to
+-- the documentation, in new tabs
+footer :: Frame -> View ()
+footer fr = do
   loc <- askLoc
   ctx <- asks ctxContext
+  archives <- asks ctxArchives
   let metaCtx = ctx { K.contextSources = S.empty }
+      archive = K.contextArchive ctx
+      switch = fromMaybe (Url.inContext ctx { K.contextArchive = not archive } "/browse")
+                         (frArchiveSwitch fr)
   footer_ [class_ "site-footer"] $ do
     forM_ [ (K.loc_Metadata loc, Url.inContext metaCtx "/metadata")
           , (K.loc_Doctor loc, Url.inContext metaCtx "/doctor") ] $ \(label, target) ->
       a_ [href_ target] $ toHtml label
+    when (archives || archive) $
+      a_ [href_ switch, class_ "archive-switch"] $
+        locText $ if archive then K.loc_LeaveArchives else K.loc_Archives
     forM_ [("README", "/readme"), ("CommonMark", "/commonmark") :: (T.Text, T.Text)] $ \(label, target) ->
       a_ [href_ target, target_ "_blank", rel_ "noopener"] $ toHtml label
 
@@ -818,23 +840,31 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
   let pagesLegend = case listing of
         RecentPages -> K.loc_RecentPages loc
         AllPages    -> K.loc_PagesList loc
-      toggleItem t
-        | toggleSelected t = li_ [class_ "selected"] $
+      -- a key with these attributes more
+      toggleItem attrs t
+        | toggleSelected t = li_ (class_ "selected" : attrs) $
             a_ [href_ (toggleTarget t), title_ (K.loc_RemoveFilter loc)] $
               toHtml (toggleLabel t)
-        | otherwise = li_ $ link (toggleLabel t, toggleTarget t)
+        | otherwise = li_ attrs $ link (toggleLabel t, toggleTarget t)
+  sources <- asks ctxSources
+  let mark s = class_ (sourceClass sources s)
+      -- a mark of the source (see 'sourceClass') on each source, and on
+      -- each page when they come from several sources
+      pageMark pg | severalSources = [mark $ fst $ K.pageUID pg]
+                  | otherwise = []
   div_ [class_ "tags-page"] $ do
     -- toggling the only source would change nothing, but it is shown with the
     -- archive switch
-    when (length sourceToggles > 1 || isJust switch) $
+    -- the archive mode is shown, with a link to leave it (the link to the
+    -- archives is in the footer)
+    when (length sourceToggles > 1 || archive) $
       div_ [class_ "sources-selection"] $ do
         unless (null sourceToggles) $
-          ul_ [class_ "flex-hz sources-list"] $ mapM_ toggleItem sourceToggles
-        forM_ switch $ \target ->
-          a_ [ href_ target
-             , class_ $ if archive then "archive-switch active"
-                        else "archive-switch" ] $
-            locText K.loc_Archives
+          ul_ [class_ "flex-hz sources-list"] $ forM_ sourceToggles $ \t ->
+            toggleItem [mark $ toggleLabel t] t
+        when archive $ forM_ switch $ \target ->
+          a_ [href_ target, class_ "archive-switch active", title_ (K.loc_LeaveArchives loc)] $
+            toHtml $ K.loc_Archives loc <> " ×"
     unless (null filters) $
       div_ [class_ "filters-selection"] $ fieldset (K.loc_FiltersList loc) $
         ul_ [class_ "flex-hz filters-list"] $ forM_ filters $ \(f, label, target) ->
@@ -855,9 +885,10 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
           linksList "custom-meta-list" keys
     unless (null pages) $
       div_ [class_ "results"] $
-        fieldset pagesLegend $ pagesList "pages-list" pages
+        fieldset pagesLegend $ pagesList "pages-list" pageMark pages
   where
     sourceToggles = fromMaybe [] $ lookup K.FieldSource toggles
+    severalSources = S.size (S.fromList $ map (fst . K.pageUID) pages) > 1
     tags = concat [ keys | (K.FieldTag, _, keys) <- menu ]
     customs = [ (n, l, keys) | (K.FieldCustom n, l, keys) <- menu, not (null keys) ]
     fieldset :: T.Text -> View () -> View ()
@@ -946,10 +977,11 @@ contextBar :: [T.Text] -> View () -> View ()
 contextBar sources content = do
   archive <- asks (K.contextArchive . ctxContext)
   loc <- askLoc
+  allSources <- asks ctxSources
   div_ [class_ "sources-selection"] $ do
     unless (null sources) $
-      ul_ [class_ "flex-hz sources-list"] $
-        forM_ sources $ li_ [class_ "selected"] . span_ . toHtml
+      ul_ [class_ "flex-hz sources-list"] $ forM_ sources $ \s ->
+        li_ [class_ "selected", class_ (sourceClass allSources s)] $ span_ $ toHtml s
     when archive $
       span_ [class_ "archive-flag"] $ toHtml $ "[" <> K.loc_Archives loc <> "]"
     content
@@ -1058,11 +1090,16 @@ link :: Monad m => (T.Text, T.Text) -> HtmlT m ()
 link (label, target) = a_ [href_ target] $ toHtml label
 
 -- | List of links to pages, in the navigation context, with their summary as
--- title
-pagesList :: T.Text -> [K.Page] -> View ()
-pagesList cls pages = unless (null pages) $
+-- title, each item with the attributes given for its page
+pagesList :: T.Text -> (K.Page -> [Attributes]) -> [K.Page] -> View ()
+pagesList cls attrs pages = unless (null pages) $
   ul_ [class_ "flex-hz", class_ cls] $ forM_ pages $ \pg ->
-    li_ $ pageAnchor pg $ toHtml $ K.pageTitle pg
+    li_ (attrs pg) $ pageAnchor pg $ toHtml $ K.pageTitle pg
+
+-- | Class of the mark of a source (a color of the theme): by its rank among
+-- the sources of the kiwi (see 'ctxSources'), 6 marks
+sourceClass :: [K.SourceName] -> K.SourceName -> T.Text
+sourceClass sources s = "source-" <> tshow (maybe 0 (`mod` 6) $ elemIndex s sources)
 
 -- | The summary of a page as title of its links, if any
 summaryTitle :: K.Page -> [Attributes]

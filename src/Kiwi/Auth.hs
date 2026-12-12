@@ -38,6 +38,7 @@ module Kiwi.Auth
   , accessLevel
   , canCreateIn
   , creatableSources
+  , hasArchives
   , readableQuery
   , readableAnyArchiveQuery
   , randomText
@@ -71,6 +72,7 @@ import           Data.Char (isAlphaNum, isAscii, isDigit, isPrint)
 import           Data.IORef (readIORef, atomicWriteIORef)
 import qualified Data.List as L
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import           Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -86,6 +88,7 @@ import           Kiwi.Types
 import           Kiwi.Utils (asksK, getFileContent, tshow, askState, askLogin)
 import qualified Kiwi.Utils as U
 import qualified Utils.DocIndex as DI
+import qualified Utils.DocIndex.Restricted as RDI
 
 
 --------------------------------------------------------------------------------
@@ -567,6 +570,10 @@ clientAddress s =
 sanitizeLogText :: T.Text -> T.Text
 sanitizeLogText = T.take 100 . T.filter isPrint
 
+
+-- | Whether the user can read archived pages
+hasArchives :: Maybe Login -> PagesDB -> Bool
+hasArchives loginM db = not $ S.null $ RDI.queryIdSet (pagesIndex db) (readableQuery loginM True)
 
 -- | The sources where the user can create a page (see 'canCreateIn')
 creatableSources :: PagesDB -> Maybe Login -> [SourceName]

@@ -290,7 +290,7 @@ serveBrowseAll params = do
   (full, db) <- getDBs
   ctx <- askContext
   admin <- Auth.isAdmin
-  archives <- (`hasArchives` full) <$> askLogin
+  archives <- (`Auth.hasArchives` full) <$> askLogin
   -- the sources and the archive mode are those of the context
   case Browse.decodeReq (K.customMetaConfig db) (Url.withoutContextParams params) of
     Left err -> serveBadRequest err

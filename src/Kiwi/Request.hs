@@ -13,7 +13,6 @@ module Kiwi.Request
   , restrictDB
   , getDBs
   , getRestrictedDB
-  , hasArchives
   , findPage
   , findFreshPage
   , relatedOf
@@ -145,10 +144,6 @@ getDBs = do
   loginM <- askLogin
   archive <- K.contextArchive <$> askContext
   return (db, restrictDB loginM archive db)
-
--- | Whether the user can read archived pages
-hasArchives :: Maybe K.Login -> K.PagesDB -> Bool
-hasArchives loginM db = not $ S.null $ RDI.queryIdSet (K.pagesIndex db) (Auth.readableQuery loginM True)
 
 -- | The page of this uid among these pages, if any
 findPage :: K.PagesDB -> K.PageUID -> Maybe K.Page
