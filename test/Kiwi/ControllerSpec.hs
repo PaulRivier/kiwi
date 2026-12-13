@@ -61,6 +61,11 @@ metaIndexSpec = do
                       , V.Toggle "s2" "/browse?tag=maison" True ]) ]
     uids ba `shouldBe` [("s2", "c")]
 
+  it "links the same request in every source, the filters and the archive mode kept" $ do
+    let ctx = Context S.empty True
+        ba = metaIndex db ctx (Browse.addToReq (Browse.createReq $ source "s2") (tag "maison"))
+    baAllSources ba `shouldBe` "/browse?tag=maison&archive=yes"
+
   it "keeps the selected sources without matching pages, to remove them" $ do
     let ba = metaIndex db noContext (Browse.addToReq (Browse.createReq $ source "s2") (tag "sport"))
     baToggles ba `shouldBe`

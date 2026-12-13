@@ -574,13 +574,20 @@ fieldset.flex legend {
   padding: 0;
 }
 
-.sources-selection ul.sources-list::before {
-  content: "";
+/* the folder before the sources: on the browse page, a link to the same
+   request in every source */
+.sources-selection ul.sources-list li.all-sources :is(a, span) {
   width: 1em;
   height: 1em;
+  padding: 0;
+  border: none;
   background-color: var(--kiwi-muted);
   -webkit-mask: url("/static/images/folder.svg") center / contain no-repeat;
   mask: url("/static/images/folder.svg") center / contain no-repeat;
+}
+
+.sources-selection ul.sources-list li.all-sources a:is(:hover, :focus-visible) {
+  background-color: rgb(var(--kiwi-text));
 }
 
 .sources-selection ul.sources-list li {

@@ -255,6 +255,7 @@ data PagesListing = RecentPages  -- ^ only the latest modified ones
 -- except the link to switch between the archives and the other pages
 data BrowseAll = BrowseAll
   { baToggles  :: BrowseToggles  -- ^ keys of union fields
+  , baAllSources :: T.Text       -- ^ the request in every source
   , baNextStep :: BrowseMenu     -- ^ links narrowing the request
   , baActive   :: BrowseFilters  -- ^ keys of the request, with links removing them
   , baListing  :: PagesListing
@@ -836,7 +837,7 @@ renderDeletePage df =
     title loc = K.loc_Deleting loc <> K.loc_Colon loc <> " " <> K.pageTitle p
 
 browseView :: Maybe T.Text -> BrowseAll -> View ()
-browseView switch (BrowseAll toggles menu filters listing pages) = do
+browseView switch (BrowseAll toggles allSources menu filters listing pages) = do
   loc <- askLoc
   archive <- asks (K.contextArchive . ctxContext)
   let pagesLegend = case listing of
@@ -855,14 +856,16 @@ browseView switch (BrowseAll toggles menu filters listing pages) = do
       pageMark pg = [mark $ fst $ K.pageUID pg]
   div_ [class_ "tags-page"] $ do
     -- the sources of the pages, even a single one (toggling it would change
-    -- nothing, but it is the legend of the marks of the pages), and the
-    -- archive mode, with a link to leave it (the link to the archives is in
-    -- the footer)
+    -- nothing, but it is the legend of the marks of the pages), after a
+    -- folder that selects them all (the filters kept), and the archive mode,
+    -- with a link to leave it (the link to the archives is in the footer)
     unless (null sourceToggles && not archive) $
       div_ [class_ "sources-selection"] $ do
         unless (null sourceToggles) $
-          ul_ [class_ "flex-hz sources-list"] $ forM_ sourceToggles $ \t ->
-            toggleItem [mark $ toggleLabel t] t
+          ul_ [class_ "flex-hz sources-list"] $ do
+            li_ [class_ "all-sources"] $
+              a_ [href_ allSources, title_ (K.loc_AllSources loc), ariaLabel (K.loc_AllSources loc)] mempty
+            forM_ sourceToggles $ \t -> toggleItem [mark $ toggleLabel t] t
         when archive $ forM_ switch $ \target ->
           a_ [href_ target, class_ "archive-switch active", title_ (K.loc_LeaveArchives loc)] $
             toHtml $ K.loc_Archives loc <> " ×"
@@ -980,8 +983,10 @@ contextBar sources content = do
   allSources <- asks ctxSources
   div_ [class_ "sources-selection"] $ do
     unless (null sources) $
-      ul_ [class_ "flex-hz sources-list"] $ forM_ sources $ \s ->
-        li_ [class_ "selected", class_ (sourceClass allSources s)] $ span_ $ toHtml s
+      ul_ [class_ "flex-hz sources-list"] $ do
+        li_ [class_ "all-sources"] $ span_ mempty
+        forM_ sources $ \s ->
+          li_ [class_ "selected", class_ (sourceClass allSources s)] $ span_ $ toHtml s
     when archive $
       span_ [class_ "archive-flag"] $ toHtml $ "[" <> K.loc_Archives loc <> "]"
     content

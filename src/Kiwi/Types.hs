@@ -658,6 +658,7 @@ data Locales = Locales
   , loc_Access :: T.Text
   , loc_Copy :: T.Text
   , loc_Archives :: T.Text
+  , loc_AllSources :: T.Text
   , loc_LeaveArchives :: T.Text      -- ^ link of the footer in the archive mode
   -- | the /doctor page: title, broken links, when there is none, files not
   -- loaded, files linked by no page

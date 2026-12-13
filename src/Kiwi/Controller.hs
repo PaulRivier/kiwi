@@ -309,6 +309,8 @@ serveBrowseAll params = do
 metaIndex :: K.PagesDB -> K.Context -> Browse.BrowseAllReq -> V.BrowseAll
 metaIndex db ctx req =
   let idx = K.pagesIndex db
+      -- the same request in every source
+      allSources = Browse.browseUrl ctx $ M.delete K.FieldSource req
       subset = if M.null req then idx
                else RDI.narrow idx $ Browse.reqToQuery req
       reqKeySet f = M.findWithDefault S.empty f req
@@ -383,7 +385,7 @@ metaIndex db ctx req =
       pages = case listing of
         V.RecentPages -> take recentPagesCount byMTime
         V.AllPages    -> byMTime
-  in V.BrowseAll toggles nextStep active listing pages
+  in V.BrowseAll toggles allSources nextStep active listing pages
   where
     nextStepLabel K.FieldTag (K.KeyText tag) = case Tags.tagToSegments tag of
       (t:[]) -> t
