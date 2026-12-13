@@ -1,5 +1,9 @@
 # ChangeLog for Kiwi
 
+## v0.4.9.0 - 2026-12-13
+
+- UI and ergonomics improvements
+
 ## v0.4.8.0 - 2026-12-05
 
 - **MCP 2026-07-28**: Kiwi serves the stateless version of the protocol
